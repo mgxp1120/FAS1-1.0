@@ -29,6 +29,44 @@ namespace {
 std::atomic<bool> g_stopRequested{ false };
 HANDLE g_externalStopEvent = nullptr;
 
+DWORD GetWindowProcessIdSafe(HWND hwnd) {
+    if (!hwnd) return 0;
+    DWORD processId = 0;
+    ::GetWindowThreadProcessId(hwnd, &processId);
+    return processId;
+}
+
+// Games can promote an in-process pause/menu popup to the foreground. Treat
+// any foreground window owned by the selected game's process as game focus;
+// otherwise the upscaler can hide its output while WGC is still delivering frames.
+bool IsTargetProcessForeground(HWND foreground, HWND target) {
+    if (!foreground || !target || !::IsWindow(target) || ::IsIconic(target)) {
+        return false;
+    }
+
+    const DWORD targetPid = GetWindowProcessIdSafe(target);
+    const DWORD foregroundPid = GetWindowProcessIdSafe(foreground);
+    if (targetPid != 0 && foregroundPid == targetPid) {
+        return true;
+    }
+
+    return ::GetAncestor(foreground, GA_ROOTOWNER) == target;
+}
+
+std::string DescribeWindowForLog(HWND hwnd) {
+    if (!hwnd) return "none";
+    wchar_t title[256]{};
+    wchar_t className[128]{};
+    const int titleLength = ::GetWindowTextW(hwnd, title, static_cast<int>(std::size(title)));
+    const int classLength = ::GetClassNameW(hwnd, className, static_cast<int>(std::size(className)));
+    std::wstring description = L"hwnd=" +
+        std::to_wstring(reinterpret_cast<uintptr_t>(hwnd)) +
+        L" pid=" + std::to_wstring(GetWindowProcessIdSafe(hwnd)) +
+        L" class=" + (classLength > 0 ? std::wstring(className, classLength) : L"?") +
+        L" title=" + (titleLength > 0 ? std::wstring(title, titleLength) : L"?");
+    return ars1::ToUtf8(description);
+}
+
 BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
     if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
         g_stopRequested.store(true, std::memory_order_release);
@@ -1158,6 +1196,15 @@ int main(int argc, char** argv) {
     uint64_t framesInWindow = 0;
     uint64_t captureFramesInWindow = 0;
     uint64_t aiFramesInWindow = 0;
+    uint64_t renderAttemptsInWindow = 0;
+    uint64_t renderFailuresInWindow = 0;
+    uint64_t focusSkipLoopsInWindow = 0;
+    uint64_t noImageSkipLoopsInWindow = 0;
+    uint64_t presentFailuresInWindow = 0;
+    uint64_t occludedPresentsInWindow = 0;
+    uint64_t totalPresentFailures = 0;
+    bool focusStateKnown = false;
+    bool previousTargetForeground = false;
     double workerMsTotal = 0.0;
     double readbackMsTotal = 0.0;
     double uploadMsTotal = 0.0;
@@ -1217,7 +1264,18 @@ int main(int argc, char** argv) {
 
         // Fora do jogo (Alt+Tab): esconde a imagem e devolve o mouse.
         const HWND fg = ::GetForegroundWindow();
-        if (!fg || ::GetAncestor(fg, GA_ROOTOWNER) != target.hwnd || ::IsIconic(target.hwnd)) {
+        const bool targetForeground = IsTargetProcessForeground(fg, target.hwnd);
+        if (!focusStateKnown || targetForeground != previousTargetForeground) {
+            ars1::LogInfo(
+                std::string("Focus gate: target process ") +
+                (targetForeground ? "foreground/accepted; " : "background/rejected; ") +
+                "target=" + DescribeWindowForLog(target.hwnd) +
+                " foreground=" + DescribeWindowForLog(fg));
+            focusStateKnown = true;
+            previousTargetForeground = targetForeground;
+        }
+        if (!targetForeground) {
+            ++focusSkipLoopsInWindow;
             if (shown) { outputWindow.Hide(); cursor.Release(); shown = false; }
         } else {
             // Run the capture watchdog even before the first image arrives.
@@ -1229,6 +1287,7 @@ int main(int argc, char** argv) {
                 if (!shown) { outputWindow.Show(); shown = true; redraw = true; }
                 if (config.captureCursor && cursor.Update(target.hwnd)) redraw = true;
                 if (redraw) {
+                    ++renderAttemptsInWindow;
                     const ars1::ViewportRect dstVp = outputWindow.ComputeViewportRect(
                         lastW, lastH, config.keepAspectRatio);
                     if (!warned && lastW >= static_cast<uint32_t>(dstVp.width)) {
@@ -1236,9 +1295,11 @@ int main(int argc, char** argv) {
                                       "Use modo janela em resolucao menor.");
                         warned = true;
                     }
-                    if (pipeline.RenderFrame(d3d.GetContext(), lastSrv, lastW, lastH,
-                            d3d.GetBackBufferRtv(), d3d.GetSwapChainWidth(), d3d.GetSwapChainHeight(),
-                            dstVp, config, timings)) {
+                    const bool renderOk = pipeline.RenderFrame(
+                        d3d.GetContext(), lastSrv, lastW, lastH,
+                        d3d.GetBackBufferRtv(), d3d.GetSwapChainWidth(), d3d.GetSwapChainHeight(),
+                        dstVp, config, timings);
+                    if (renderOk) {
                         if (timings.aiFrameProduced) {
                             ++aiFramesInWindow;
                         }
@@ -1260,12 +1321,30 @@ int main(int argc, char** argv) {
                         cursor.Draw(d3d.GetContext(), d3d.GetBackBufferRtv(), d3d.GetLinearClampSampler(), dstVp);
                         const HRESULT hr = d3d.Present(config.useVSync);
                         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-                            ars1::LogError("D3D11 device lost during Present: " + ars1::FormatHResult(hr));
+                            const HRESULT removedReason = d3d.GetDevice()
+                                ? d3d.GetDevice()->GetDeviceRemovedReason() : E_FAIL;
+                            ars1::LogError(
+                                "D3D11 device lost during Present: " + ars1::FormatHResult(hr) +
+                                ", device reason: " + ars1::FormatHResult(removedReason));
                             break;
                         }
-                        ++framesInWindow;
+                        if (hr == DXGI_STATUS_OCCLUDED) {
+                            ++occludedPresentsInWindow;
+                        } else if (FAILED(hr)) {
+                            ++presentFailuresInWindow;
+                            ++totalPresentFailures;
+                            if (totalPresentFailures == 1 || (totalPresentFailures % 120u) == 0u) {
+                                ars1::LogError("D3D11 Present failed: " + ars1::FormatHResult(hr));
+                            }
+                        } else {
+                            ++framesInWindow;
+                        }
+                    } else {
+                        ++renderFailuresInWindow;
                     }
                 }
+            } else {
+                ++noImageSkipLoopsInWindow;
             }
         }
 
@@ -1298,15 +1377,21 @@ int main(int argc, char** argv) {
             formatAverageMs(readbackLabel, sizeof(readbackLabel), readbackMsTotal, readbackSamples);
             formatAverageMs(uploadLabel, sizeof(uploadLabel), uploadMsTotal, uploadSamples);
 
-            char statsBuf[384]{};
+            char statsBuf[640]{};
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | worker avg: %s ms (%llu) | readback avg: %s ms (%llu) | upload-call avg: %s ms (%llu) | GPU: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | Render: %llu/%llu fail | focus-skip loops: %llu | no-image loops: %llu | Present fail: %llu | occluded: %llu | worker avg: %s ms (%llu) | readback avg: %s ms (%llu) | upload-call avg: %s ms (%llu) | GPU: %.2f ms",
                 timings.outputFps,
                 captureFps,
                 aiFps,
                 aiAgeLabel,
+                static_cast<unsigned long long>(renderAttemptsInWindow),
+                static_cast<unsigned long long>(renderFailuresInWindow),
+                static_cast<unsigned long long>(focusSkipLoopsInWindow),
+                static_cast<unsigned long long>(noImageSkipLoopsInWindow),
+                static_cast<unsigned long long>(presentFailuresInWindow),
+                static_cast<unsigned long long>(occludedPresentsInWindow),
                 workerLabel, static_cast<unsigned long long>(workerSamples),
                 readbackLabel, static_cast<unsigned long long>(readbackSamples),
                 uploadLabel, static_cast<unsigned long long>(uploadSamples),
@@ -1315,6 +1400,12 @@ int main(int argc, char** argv) {
             framesInWindow = 0;
             captureFramesInWindow = 0;
             aiFramesInWindow = 0;
+            renderAttemptsInWindow = 0;
+            renderFailuresInWindow = 0;
+            focusSkipLoopsInWindow = 0;
+            noImageSkipLoopsInWindow = 0;
+            presentFailuresInWindow = 0;
+            occludedPresentsInWindow = 0;
             workerMsTotal = 0.0;
             readbackMsTotal = 0.0;
             uploadMsTotal = 0.0;
