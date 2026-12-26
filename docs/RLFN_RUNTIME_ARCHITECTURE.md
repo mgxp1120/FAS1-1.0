@@ -226,6 +226,14 @@ time, and the D3D11 output-upload call time. This avoids treating the
 presentation loop as AI throughput. Worker smoke tests compare the converted
 RGBA8 pixels to a CPU reference and verify opaque alpha.
 
+The runtime log now reports one-second-window averages for worker inference plus
+CPU output conversion, staging readback/input preparation, and the CPU duration
+of the D3D11 output-upload call. Each value includes its sample count and shows
+`n/a` when that stage produced no sample in the window. This avoids presenting
+a zero from an idle frame as though it were a zero-millisecond inference. The
+GPU value remains the timer's non-blocking smoothed estimate, not a measurement
+of the complete frame's CPU or presentation latency.
+
 ### Runtime profiling added after the first RX 560 test
 
 The native executable now supports a model-only DirectML resolution sweep:
