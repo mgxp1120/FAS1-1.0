@@ -48,9 +48,21 @@ bool RunD3DInteropSelfTest() {
     if (SUCCEEDED(hr) && adapter1) {
         DXGI_ADAPTER_DESC1 adapterDesc{};
         hr = adapter1->GetDesc1(&adapterDesc);
-        if (SUCCEEDED(hr) && (adapterDesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
-            LogInfo("D3D11/D3D12 interop selftest SKIP: software DXGI adapter; hardware validation is required on a physical GPU.");
-            return true;
+        if (SUCCEEDED(hr)) {
+            const std::string adapterName = ToUtf8(adapterDesc.Description);
+            LogInfo(
+                "D3D11/D3D12 interop adapter: " + adapterName +
+                " (vendor=" + std::to_string(adapterDesc.VendorId) +
+                ", device=" + std::to_string(adapterDesc.DeviceId) +
+                ", flags=" + std::to_string(adapterDesc.Flags) + ").");
+            const bool softwareAdapter =
+                (adapterDesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+            const bool basicRenderDriver =
+                adapterName.find("Microsoft Basic Render Driver") != std::string::npos;
+            if (softwareAdapter || basicRenderDriver) {
+                LogInfo("D3D11/D3D12 interop selftest SKIP: software render adapter; shared-texture pixel validation requires a physical GPU.");
+                return true;
+            }
         }
     }
 
