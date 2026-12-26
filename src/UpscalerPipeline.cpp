@@ -422,8 +422,9 @@ bool UpscalerPipeline::RunRlfnInference(
             return m_hasRlfnOutput;
         }
 
-        const uint64_t outputWidth64 = static_cast<uint64_t>(completedInputWidth) * 4u;
-        const uint64_t outputHeight64 = static_cast<uint64_t>(completedInputHeight) * 4u;
+        const uint32_t modelScale = m_rlfnRuntime.GetScale();
+        const uint64_t outputWidth64 = static_cast<uint64_t>(completedInputWidth) * modelScale;
+        const uint64_t outputHeight64 = static_cast<uint64_t>(completedInputHeight) * modelScale;
         if (outputWidth64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
             outputHeight64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
             error = "RLFN worker output exceeds the D3D11 texture dimension limit.";
@@ -434,7 +435,7 @@ bool UpscalerPipeline::RunRlfnInference(
         const std::size_t outputPlaneSize =
             static_cast<std::size_t>(outputWidth) * outputHeight;
         if (m_rlfnOutput.size() != outputPlaneSize * 3u) {
-            error = "RLFN worker output tensor size does not match its x4 dimensions.";
+            error = "RLFN worker output tensor size does not match its model scale.";
             return m_hasRlfnOutput;
         }
 
@@ -531,11 +532,12 @@ bool UpscalerPipeline::RunRlfnInference(
         return m_hasRlfnOutput;
     }
 
-    const uint32_t aiWidth = std::max((targetWidth + 3u) / 4u, 16u);
-    const uint32_t aiHeight = std::max((targetHeight + 3u) / 4u, 16u);
+    const uint32_t modelScale = m_rlfnRuntime.GetScale();
+    const uint32_t aiWidth = std::max((targetWidth + modelScale - 1u) / modelScale, 16u);
+    const uint32_t aiHeight = std::max((targetHeight + modelScale - 1u) / modelScale, 16u);
     const uint64_t inputPixels = static_cast<uint64_t>(aiWidth) * aiHeight;
-    const uint64_t outputWidth64 = static_cast<uint64_t>(aiWidth) * 4u;
-    const uint64_t outputHeight64 = static_cast<uint64_t>(aiHeight) * 4u;
+    const uint64_t outputWidth64 = static_cast<uint64_t>(aiWidth) * modelScale;
+    const uint64_t outputHeight64 = static_cast<uint64_t>(aiHeight) * modelScale;
     if (inputPixels > 1024ull * 1024ull ||
         outputWidth64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         outputHeight64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
@@ -635,8 +637,8 @@ bool UpscalerPipeline::RunRlfnInference(
             std::to_string(sourceDesc.Width) + "x" + std::to_string(sourceDesc.Height) +
             ", active frame " + std::to_string(srcWidth) + "x" + std::to_string(srcHeight) +
             " -> model input " + std::to_string(aiWidth) + "x" + std::to_string(aiHeight) +
-            " -> model output " + std::to_string(aiWidth * 4u) + "x" +
-            std::to_string(aiHeight * 4u) + " -> viewport " +
+            " -> model output " + std::to_string(aiWidth * modelScale) + "x" +
+            std::to_string(aiHeight * modelScale) + " -> viewport " +
             std::to_string(targetWidth) + "x" + std::to_string(targetHeight) + ".");
     }
 
@@ -815,7 +817,7 @@ bool UpscalerPipeline::RenderFrame(
     m_gpuTimer.BeginFrame(context);
 
     // RLFN currently uses DirectML inference with an explicit D3D11 CPU
-    // staging bridge, then the existing GPU passes fit the x4 output to the
+    // staging bridge, then the existing GPU passes fit the model output to the
     // presentation viewport. Until the first valid AI frame arrives (or when
     // inference temporarily fails), keep FSR1 as a visible fallback.
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Easu);
@@ -836,7 +838,7 @@ bool UpscalerPipeline::RenderFrame(
                 context, captureSrv, srcWidth, srcHeight,
                 m_intermediateUav.get(), dstW, dstH);
         } else if (m_rlfnOutputWidth == dstW && m_rlfnOutputHeight == dstH) {
-            // The x4 model already produced the exact viewport dimensions.
+            // The selected model already produced the exact viewport dimensions.
             // Copy into the shared intermediate texture so RCAS/present can
             // reuse the normal pipeline without an unnecessary resample pass.
             context->CopyResource(m_intermediateTex.get(), m_rlfnOutputTex.get());
