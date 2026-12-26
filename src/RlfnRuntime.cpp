@@ -723,6 +723,8 @@ bool RlfnWorker::Start(RlfnRuntime* runtime) {
     m_completedRgba.clear();
     m_completedError.clear();
     m_completedMs = 0.0;
+    m_inputCapturedAt = {};
+    m_completedCapturedAt = {};
     try {
         m_thread = std::thread(&RlfnWorker::ThreadMain, this);
     } catch (const std::system_error& ex) {
@@ -753,6 +755,8 @@ void RlfnWorker::Stop() {
     m_completedError.clear();
     m_inputWidth = 0;
     m_inputHeight = 0;
+    m_inputCapturedAt = {};
+    m_completedCapturedAt = {};
     m_completedMs = 0.0;
 }
 
@@ -764,7 +768,8 @@ bool RlfnWorker::CanAcceptInput() const {
 bool RlfnWorker::Submit(
     const std::vector<float>& input,
     uint32_t width,
-    uint32_t height) {
+    uint32_t height,
+    std::chrono::steady_clock::time_point capturedAt) {
     if (input.empty() || width == 0 || height == 0) {
         return false;
     }
@@ -781,6 +786,8 @@ bool RlfnWorker::Submit(
     }
     m_inputWidth = width;
     m_inputHeight = height;
+    m_inputCapturedAt = capturedAt.time_since_epoch().count() != 0
+        ? capturedAt : std::chrono::steady_clock::now();
     m_hasInput = true;
     m_busy = true;
     m_cv.notify_one();
@@ -790,7 +797,8 @@ bool RlfnWorker::Submit(
 bool RlfnWorker::Submit(
     std::vector<float>&& input,
     uint32_t width,
-    uint32_t height) {
+    uint32_t height,
+    std::chrono::steady_clock::time_point capturedAt) {
     if (input.empty() || width == 0 || height == 0) {
         return false;
     }
@@ -815,6 +823,7 @@ bool RlfnWorker::TryTakeCompleted(
     uint32_t& inputHeight,
     std::string& error,
     double& workerMs,
+    std::chrono::steady_clock::time_point& capturedAt,
     std::vector<float>* recycledInputBuffer) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_hasOutput) {
@@ -823,6 +832,8 @@ bool RlfnWorker::TryTakeCompleted(
     outputRgba.swap(m_completedRgba);
     inputWidth = m_inputWidth;
     inputHeight = m_inputHeight;
+    capturedAt = m_completedCapturedAt;
+    m_completedCapturedAt = {};
     if (recycledInputBuffer) {
         recycledInputBuffer->swap(m_input);
     }
@@ -845,6 +856,7 @@ void RlfnWorker::ThreadMain() {
         const float* inputData = m_input.data();
         const uint32_t width = m_inputWidth;
         const uint32_t height = m_inputHeight;
+        const auto capturedAt = m_inputCapturedAt;
         RlfnRuntime* runtime = m_runtime;
         lock.unlock();
 
@@ -912,6 +924,7 @@ void RlfnWorker::ThreadMain() {
         lock.lock();
         m_completedError = std::move(error);
         m_completedMs = elapsedMs;
+        m_completedCapturedAt = capturedAt;
         m_hasInput = false;
         m_busy = false;
         m_hasOutput = true;
