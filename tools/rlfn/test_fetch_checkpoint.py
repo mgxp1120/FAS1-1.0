@@ -19,23 +19,35 @@ def main() -> int:
         raise AssertionError("Git blob SHA-1 framing is incorrect")
 
     sample = b"test"
-    module.EXPECTED_SIZE = len(sample)
-    module.EXPECTED_GIT_BLOB_SHA1 = module.git_blob_sha1(sample)
-    module.verify_checkpoint(sample)
+    original_info = module.CHECKPOINTS["ntire-x4"].copy()
+    module.CHECKPOINTS["ntire-x4"] = {
+        **original_info,
+        "size": len(sample),
+        "git_blob_sha1": module.git_blob_sha1(sample),
+    }
+    module.verify_checkpoint(sample, "ntire-x4")
 
     try:
-        module.verify_checkpoint(b"nope")
+        module.verify_checkpoint(b"nope", "ntire-x4")
     except ValueError:
         pass
     else:
         raise AssertionError("Tampered checkpoint data was not rejected")
 
     try:
-        module.verify_checkpoint(b"short")
+        module.verify_checkpoint(b"short", "ntire-x4")
     except ValueError:
         pass
     else:
         raise AssertionError("Unexpected checkpoint size was not rejected")
+
+    module.CHECKPOINTS["ntire-x4"] = original_info
+
+    x2 = module.checkpoint_info("rlfn-s-x2")
+    if x2["scale"] != 2 or x2["filename"] != "rlfn_s_x2.pth":
+        raise AssertionError("RLFN-S x2 checkpoint metadata is incorrect.")
+    if not module.checkpoint_url("rlfn-s-x2").endswith("/model_zoo/rlfn_s_x2.pth"):
+        raise AssertionError("RLFN-S x2 checkpoint URL is incorrect.")
 
     # Retry a transient upstream HTTP 503, then accept the verified payload.
     class FakeResponse:
