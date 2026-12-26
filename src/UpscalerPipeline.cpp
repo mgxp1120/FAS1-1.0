@@ -164,7 +164,7 @@ bool UpscalerPipeline::InitializeRlfn(
         LogError("RLFN initialization requires an initialized D3D11 pipeline.");
         return false;
     }
-    if (!m_rlfnRuntime.Initialize(modelPath, provider)) {
+    if (!m_rlfnRuntime.Initialize(modelPath, provider, m_device)) {
         return false;
     }
     if (!m_rlfnWorker.Start(&m_rlfnRuntime)) {
