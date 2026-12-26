@@ -2,8 +2,9 @@
 
 This folder prepares and validates the official ByteDance RLFN NTIRE x4 model.
 FAS1 now contains a native ONNX Runtime C++ session and a diagnostic D3D11 frame
-bridge. The bridge deliberately uses CPU staging readback/upload to validate
-correctness; it is not the final high-performance game path and is not released
+bridge. The bridge deliberately still uses CPU staging readback/upload to validate
+correctness; sharing the D3D12 context is groundwork, not yet zero-copy tensor
+interop. It is not the final high-performance game path and is not released
 through the launcher yet.
 
 ## 1. Obtain the upstream model
@@ -122,8 +123,11 @@ post-processing and presentation, so it is not the game's final FPS.
 
 ## Native runtime and current release gate
 
-The C++ engine now links the pinned ONNX Runtime DirectML package, loads the
-RLFN model once, and exposes a native inference smoke test. The diagnostic frame
+The C++ engine now links the pinned ONNX Runtime DirectML package, creates a
+D3D12 device and compute queue on the same DXGI adapter as the existing D3D11
+renderer, and initializes ONNX Runtime through the DML1 API. The model is loaded
+once and a native inference smoke test is available. A separate selftest opens a
+D3D11 shared texture in D3D12 and verifies cross-API fence handoff. The diagnostic frame
 path uses a D3D11 bilinear pass to reduce the captured frame to roughly one
 quarter of the target viewport, reads that smaller texture into a staging
 texture, and converts RGBA to NCHW RGB. A bounded single-flight worker runs the
@@ -143,9 +147,10 @@ run. Do not ask users to benchmark it as a playable upscaler yet.
 CI now builds the Windows C++ runtime, packages ONNX Runtime and its matching
 DirectML redistributable, and runs a native CPU smoke test against the actual
 official ONNX model at multiple dynamic sizes. The official checkpoint and
-PyTorch/ONNX parity checks remain in CI. The next work is GPU-resident
-D3D11/D3D12 interop, tiling/memory validation, and end-to-end measurements on
-the RX 560 before RLFN is enabled in the launcher.
+PyTorch/ONNX parity checks remain in CI. The next work is mapping D3D12 tensor buffers into ONNX Runtime DML allocations,
+GPU preprocessing/postprocessing through shared D3D11 textures, tiling/memory
+validation, and end-to-end measurements on the RX 560 before RLFN is enabled in
+the launcher.
 
 
 ## Runtime integration notes (December 2026)
