@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <chrono>
+#include <vector>
 
 // Official AMD FSR 1 CPU constant setup (FsrEasuCon / FsrRcasCon) without modifying headers.
 #if defined(_MSC_VER)
@@ -155,6 +157,16 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
     return true;
 }
 
+bool UpscalerPipeline::InitializeRlfn(
+    const std::wstring& modelPath,
+    RlfnExecutionProvider provider) {
+    if (!m_device) {
+        LogError("RLFN initialization requires an initialized D3D11 pipeline.");
+        return false;
+    }
+    return m_rlfnRuntime.Initialize(modelPath, provider);
+}
+
 bool UpscalerPipeline::EnsureConstantBuffers() {
     if (!CreateDynamicConstantBuffer<EasuConstants>(m_device, m_easuCb)) {
         return false;
@@ -231,6 +243,16 @@ bool UpscalerPipeline::EnsureWorkingTextures(uint32_t width, uint32_t height) {
 
 void UpscalerPipeline::Shutdown() {
     m_gpuTimer.Shutdown();
+    m_rlfnRuntime.Shutdown();
+    m_rlfnStagingTex = nullptr;
+    m_rlfnOutputSrv = nullptr;
+    m_rlfnOutputTex = nullptr;
+    m_rlfnInput.clear();
+    m_rlfnOutput.clear();
+    m_rlfnRgba.clear();
+    m_rlfnStagingWidth = m_rlfnStagingHeight = 0;
+    m_rlfnStagingFormat = DXGI_FORMAT_UNKNOWN;
+    m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
 
     m_outputUav = nullptr;
     m_outputSrv = nullptr;
@@ -349,6 +371,167 @@ bool UpscalerPipeline::RunBilinearPass(
     return true;
 }
 
+bool UpscalerPipeline::RunRlfnInference(
+    ID3D11DeviceContext* context,
+    ID3D11ShaderResourceView* inputSrv,
+    uint32_t srcWidth,
+    uint32_t srcHeight,
+    std::string& error) {
+    error.clear();
+    if (!context || !inputSrv || !m_rlfnRuntime.IsInitialized() ||
+        srcWidth == 0 || srcHeight == 0) {
+        error = "RLFN backend is not initialized or received an invalid frame.";
+        return false;
+    }
+
+    const uint64_t inputPixels = static_cast<uint64_t>(srcWidth) * srcHeight;
+    const uint64_t outputWidth64 = static_cast<uint64_t>(srcWidth) * 4u;
+    const uint64_t outputHeight64 = static_cast<uint64_t>(srcHeight) * 4u;
+    if (inputPixels > 1024ull * 1024ull ||
+        outputWidth64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        outputHeight64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+        error = "RLFN frame exceeds the current safe full-frame limit (1 MP input / 16384 px output edge).";
+        return false;
+    }
+
+    winrt::com_ptr<ID3D11Resource> sourceResource;
+    inputSrv->GetResource(sourceResource.put());
+    if (!sourceResource) {
+        error = "Could not retrieve the captured D3D11 resource for RLFN.";
+        return false;
+    }
+
+    winrt::com_ptr<ID3D11Texture2D> sourceTexture;
+    HRESULT hr = sourceResource->QueryInterface(IID_PPV_ARGS(sourceTexture.put()));
+    if (FAILED(hr) || !sourceTexture) {
+        error = "RLFN capture resource is not a D3D11 texture.";
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC sourceDesc{};
+    sourceTexture->GetDesc(&sourceDesc);
+    if (sourceDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+        sourceDesc.Width < srcWidth || sourceDesc.Height < srcHeight ||
+        sourceDesc.SampleDesc.Count != 1) {
+        error = "RLFN currently expects a single-sample BGRA8 capture texture.";
+        return false;
+    }
+
+    if (!m_rlfnStagingTex ||
+        m_rlfnStagingWidth != sourceDesc.Width ||
+        m_rlfnStagingHeight != sourceDesc.Height ||
+        m_rlfnStagingFormat != sourceDesc.Format) {
+        m_rlfnStagingTex = nullptr;
+        D3D11_TEXTURE2D_DESC stagingDesc = sourceDesc;
+        stagingDesc.Usage = D3D11_USAGE_STAGING;
+        stagingDesc.BindFlags = 0;
+        stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stagingDesc.MiscFlags = 0;
+        hr = m_device->CreateTexture2D(&stagingDesc, nullptr, m_rlfnStagingTex.put());
+        if (FAILED(hr)) {
+            error = "Could not create RLFN readback texture: " + FormatHResult(hr);
+            return false;
+        }
+        m_rlfnStagingWidth = sourceDesc.Width;
+        m_rlfnStagingHeight = sourceDesc.Height;
+        m_rlfnStagingFormat = sourceDesc.Format;
+    }
+
+    // First integration path: explicit D3D11 staging readback. This is correct
+    // and easy to diagnose, but may be a performance bottleneck; later work can
+    // replace it with a shared-resource path after parity and synchronization tests.
+    context->CopyResource(m_rlfnStagingTex.get(), sourceTexture.get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = context->Map(m_rlfnStagingTex.get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr) || !mapped.pData) {
+        error = "Could not map RLFN capture readback texture: " + FormatHResult(hr);
+        return false;
+    }
+
+    const std::size_t planeSize = static_cast<std::size_t>(srcWidth) * srcHeight;
+    m_rlfnInput.resize(planeSize * 3u);
+    const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
+    for (uint32_t y = 0; y < srcHeight; ++y) {
+        const auto* row = pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
+        for (uint32_t x = 0; x < srcWidth; ++x) {
+            const std::size_t pixelIndex = static_cast<std::size_t>(y) * srcWidth + x;
+            const std::size_t offset = static_cast<std::size_t>(x) * 4u;
+            m_rlfnInput[pixelIndex] = static_cast<float>(row[offset + 2]); // R
+            m_rlfnInput[planeSize + pixelIndex] = static_cast<float>(row[offset + 1]); // G
+            m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset]); // B
+        }
+    }
+    context->Unmap(m_rlfnStagingTex.get(), 0);
+
+    if (!m_rlfnRuntime.Run(m_rlfnInput.data(), srcWidth, srcHeight, m_rlfnOutput, error)) {
+        return false;
+    }
+
+    const uint32_t outputWidth = static_cast<uint32_t>(outputWidth64);
+    const uint32_t outputHeight = static_cast<uint32_t>(outputHeight64);
+    if (!m_rlfnOutputTex ||
+        m_rlfnOutputWidth != outputWidth ||
+        m_rlfnOutputHeight != outputHeight) {
+        m_rlfnOutputSrv = nullptr;
+        m_rlfnOutputTex = nullptr;
+
+        D3D11_TEXTURE2D_DESC outputDesc{};
+        outputDesc.Width = outputWidth;
+        outputDesc.Height = outputHeight;
+        outputDesc.MipLevels = 1;
+        outputDesc.ArraySize = 1;
+        outputDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        outputDesc.SampleDesc.Count = 1;
+        outputDesc.Usage = D3D11_USAGE_DEFAULT;
+        outputDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        hr = m_device->CreateTexture2D(&outputDesc, nullptr, m_rlfnOutputTex.put());
+        if (FAILED(hr)) {
+            error = "Could not create RLFN output texture: " + FormatHResult(hr);
+            return false;
+        }
+        hr = m_device->CreateShaderResourceView(
+            m_rlfnOutputTex.get(), nullptr, m_rlfnOutputSrv.put());
+        if (FAILED(hr)) {
+            error = "Could not create RLFN output SRV: " + FormatHResult(hr);
+            m_rlfnOutputTex = nullptr;
+            return false;
+        }
+        m_rlfnOutputWidth = outputWidth;
+        m_rlfnOutputHeight = outputHeight;
+    }
+
+    const std::size_t outputPlaneSize =
+        static_cast<std::size_t>(outputWidth) * outputHeight;
+    m_rlfnRgba.resize(outputPlaneSize * 4u);
+    auto toByte = [](float value, uint8_t& out) -> bool {
+        if (!std::isfinite(value)) {
+            return false;
+        }
+        const long rounded = std::lround(value);
+        out = static_cast<uint8_t>(std::clamp(rounded, 0L, 255L));
+        return true;
+    };
+
+    for (std::size_t i = 0; i < outputPlaneSize; ++i) {
+        uint8_t r = 0, g = 0, b = 0;
+        if (!toByte(m_rlfnOutput[i], r) ||
+            !toByte(m_rlfnOutput[outputPlaneSize + i], g) ||
+            !toByte(m_rlfnOutput[outputPlaneSize * 2u + i], b)) {
+            error = "RLFN produced NaN or infinite pixel values; frame rejected.";
+            return false;
+        }
+        const std::size_t dst = i * 4u;
+        m_rlfnRgba[dst] = r;
+        m_rlfnRgba[dst + 1u] = g;
+        m_rlfnRgba[dst + 2u] = b;
+        m_rlfnRgba[dst + 3u] = 255u;
+    }
+
+    context->UpdateSubresource(
+        m_rlfnOutputTex.get(), 0, nullptr, m_rlfnRgba.data(), outputWidth * 4u, 0);
+    return true;
+}
+
 bool UpscalerPipeline::RunRcasPass(
     ID3D11DeviceContext* context,
     ID3D11ShaderResourceView* inputSrv,
@@ -409,10 +592,8 @@ bool UpscalerPipeline::RenderFrame(
     if (dstViewport.width <= 0 || dstViewport.height <= 0) {
         return false;
     }
-    // Never silently route an AI request through FSR or bilinear.
-    // The RLFN runtime remains gated until its ONNX/GPU backend is ready.
-    if (config.mode == UpscaleMode::Rlfn) {
-        LogError("RLFN mode reached the render pipeline without an initialized AI backend.");
+    if (config.mode == UpscaleMode::Rlfn && !m_rlfnRuntime.IsInitialized()) {
+        LogError("RLFN mode requested without an initialized ONNX Runtime session.");
         return false;
     }
 
@@ -424,14 +605,32 @@ bool UpscalerPipeline::RenderFrame(
 
     m_gpuTimer.BeginFrame(context);
 
-    // Stage 2 pipeline: capture -> (EASU | Bilinear) -> RCAS -> Present
-    // (SMAA will be inserted before EASU/Bilinear in Stage 3.)
+    // RLFN currently uses DirectML inference with an explicit D3D11 CPU
+    // staging bridge, then the existing bilinear GPU pass scales the x4 model
+    // output to the presentation viewport. This path favors correctness first.
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Easu);
     bool upscaleOk = false;
-    if (config.mode == UpscaleMode::Quality) {
+    if (config.mode == UpscaleMode::Rlfn) {
+        const auto aiStart = std::chrono::steady_clock::now();
+        std::string aiError;
+        if (!RunRlfnInference(context, captureSrv, srcWidth, srcHeight, aiError)) {
+            LogError(aiError);
+            timings.aiMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - aiStart).count();
+            m_gpuTimer.EndPass(context, GpuTimer::Pass::Easu);
+            m_gpuTimer.EndFrame(context, timings);
+            return false;
+        }
+        timings.aiMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - aiStart).count();
+        upscaleOk = RunBilinearPass(
+            context, m_rlfnOutputSrv.get(), m_intermediateUav.get(), dstW, dstH);
+    } else if (config.mode == UpscaleMode::Quality) {
+        timings.aiMs = 0.0;
         upscaleOk = RunFsrEasuPass(
             context, captureSrv, srcWidth, srcHeight, m_intermediateUav.get(), dstW, dstH);
     } else {
+        timings.aiMs = 0.0;
         upscaleOk = RunBilinearPass(
             context, captureSrv, m_intermediateUav.get(), dstW, dstH);
     }
