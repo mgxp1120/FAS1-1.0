@@ -178,10 +178,10 @@ bool CheckRlfnTensorParity(
 }
 
 bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
-    constexpr uint32_t kSourceWidth = 64;
-    constexpr uint32_t kSourceHeight = 64;
-    constexpr uint32_t kOutputWidth = 128;
-    constexpr uint32_t kOutputHeight = 128;
+    constexpr uint32_t kSourceWidth = 320;
+    constexpr uint32_t kSourceHeight = 180;
+    constexpr uint32_t kOutputWidth = 1280;
+    constexpr uint32_t kOutputHeight = 720;
 
     ars1::D3D11Context d3d;
     if (!d3d.InitializeDeviceOnly()) {
