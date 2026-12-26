@@ -88,6 +88,7 @@ bool RlfnRuntime::Initialize(
             if (!dmlApi) {
                 throw std::runtime_error("ONNX Runtime did not expose the DirectML provider API.");
             }
+            m_dmlApi = dmlApi;
             // Build the D3D12 device from the exact adapter used by FAS1's
             // D3D11 renderer. The DML1 provider then shares this device/queue,
             // which is required for a future zero-copy texture/tensor bridge.
