@@ -147,7 +147,7 @@ def main() -> int:
         model.load_state_dict(state, strict=True)
     except RuntimeError as exc:
         raise RuntimeError(
-            "Checkpoint parameters do not match the official RLFN_Prune architecture. "
+            f"Checkpoint parameters do not match the official {architecture} architecture. "
             "Check that the source code and weights come from the same RLFN release."
         ) from exc
 
