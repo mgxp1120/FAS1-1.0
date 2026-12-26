@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,6 +56,48 @@ private:
     std::string m_outputName;
 #endif
     RlfnExecutionProvider m_provider = RlfnExecutionProvider::Cpu;
+};
+
+
+class RlfnWorker {
+public:
+    RlfnWorker() = default;
+    ~RlfnWorker();
+
+    RlfnWorker(const RlfnWorker&) = delete;
+    RlfnWorker& operator=(const RlfnWorker&) = delete;
+
+    bool Start(RlfnRuntime* runtime);
+    void Stop();
+
+    bool CanAcceptInput() const;
+    bool Submit(const std::vector<float>& input, uint32_t width, uint32_t height);
+
+    // Returns true only when a new inference result (or error) is ready.
+    bool TryTakeCompleted(
+        std::vector<float>& output,
+        uint32_t& inputWidth,
+        uint32_t& inputHeight,
+        std::string& error,
+        double& inferenceMs);
+
+private:
+    void ThreadMain();
+
+    RlfnRuntime* m_runtime = nullptr;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::thread m_thread;
+    bool m_stop = false;
+    bool m_hasInput = false;
+    bool m_busy = false;
+    bool m_hasOutput = false;
+    uint32_t m_inputWidth = 0;
+    uint32_t m_inputHeight = 0;
+    std::vector<float> m_input;
+    std::vector<float> m_completedOutput;
+    std::string m_completedError;
+    double m_completedMs = 0.0;
 };
 
 } // namespace ars1
