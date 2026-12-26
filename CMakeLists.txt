@@ -168,3 +168,26 @@ target_link_libraries(ARS1 PRIVATE
 set_target_properties(ARS1 PROPERTIES
     OUTPUT_NAME "ARS1"
 )
+
+
+# User-facing GUI launcher. The rendering engine remains a separate console-
+# subsystem executable so --selftest and diagnostic CLI usage are preserved.
+add_executable(FAS1 WIN32
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Launcher.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WindowEnumerator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WindowEnumerator.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Common.h"
+)
+target_include_directories(FAS1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(FAS1 PRIVATE
+    UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00
+)
+target_link_libraries(FAS1 PRIVATE user32 gdi32 comctl32 dwmapi)
+set_target_properties(FAS1 PROPERTIES OUTPUT_NAME "FAS1")
+
+if(MSVC)
+    target_compile_options(FAS1 PRIVATE /utf-8 /EHsc /W4 /permissive- /Zc:__cplusplus)
+    set_property(TARGET FAS1 PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+endif()

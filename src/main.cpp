@@ -16,10 +16,12 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <memory>
 
 namespace {
 
 std::atomic<bool> g_stopRequested{ false };
+HANDLE g_externalStopEvent = nullptr;
 
 BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
     if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
@@ -41,6 +43,7 @@ void PrintUsage() {
         << "  ARS1.exe --keep-aspect               Keep aspect ratio (black bars) instead of filling screen\n"
         << "  ARS1.exe --vsync                     Enable VSync presentation\n"
         << "  ARS1.exe --no-cursor                 Disable cursor capture\n"
+        << "  ARS1.exe --stop-event <name>         Named event used by the FAS1 launcher\n"
         << "Hotkeys while running:\n"
         << "  Ctrl+Shift+S                         Stop upscaling and exit\n"
         << "  Ctrl+Shift+O                         Toggle overlay flag (UI arrives in Stage 4)\n";
@@ -134,6 +137,7 @@ int main(int argc, char** argv) {
     bool listWindowsOnly = false;
     bool hasWindowArg = false;
     std::string windowArg;
+    std::string stopEventName;
     ars1::AppConfig config;
 
     for (int i = 1; i < argc; ++i) {
@@ -172,6 +176,8 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(arg, "--window") == 0 && i + 1 < argc) {
             hasWindowArg = true;
             windowArg = argv[++i];
+        } else if (std::strcmp(arg, "--stop-event") == 0 && i + 1 < argc) {
+            stopEventName = argv[++i];
         } else if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) {
             PrintUsage();
             return 0;
@@ -203,6 +209,15 @@ int main(int argc, char** argv) {
     } else {
         if (!SelectWindowInteractive(windows, selectedIndex)) {
             return 0;
+        }
+    }
+
+    if (!stopEventName.empty()) {
+        const std::wstring wideName = ars1::ToWide(stopEventName);
+        g_externalStopEvent = ::OpenEventW(SYNCHRONIZE, FALSE, wideName.c_str());
+        if (!g_externalStopEvent) {
+            ars1::LogError("Could not open launcher stop event: " + std::to_string(::GetLastError()));
+            return 1;
         }
     }
 
@@ -265,7 +280,8 @@ int main(int argc, char** argv) {
     uint64_t framesInWindow = 0;
     ars1::FrameTimings timings{};
 
-    while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed()) {
+    while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed() &&
+           (!g_externalStopEvent || ::WaitForSingleObject(g_externalStopEvent, 0) != WAIT_OBJECT_0)) {
         const DWORD waitResult = ::MsgWaitForMultipleObjects(
             1, waitHandles, FALSE, 100, QS_ALLINPUT);
 
@@ -359,6 +375,11 @@ int main(int argc, char** argv) {
     outputWindow.Hide();
     d3d.Shutdown();
     outputWindow.Destroy();
+
+    if (g_externalStopEvent) {
+        ::CloseHandle(g_externalStopEvent);
+        g_externalStopEvent = nullptr;
+    }
 
     ars1::LogInfo("Stopped cleanly.");
     return 0;
