@@ -803,7 +803,7 @@ bool UpscalerPipeline::RenderFrame(
     if (dstViewport.width <= 0 || dstViewport.height <= 0) {
         return false;
     }
-    if (config.mode == UpscaleMode::Rlfn && !m_rlfnRuntime.IsInitialized()) {
+    if (IsRlfnMode(config.mode) && !m_rlfnRuntime.IsInitialized()) {
         LogError("RLFN mode requested without an initialized ONNX Runtime session.");
         return false;
     }
@@ -816,13 +816,13 @@ bool UpscalerPipeline::RenderFrame(
 
     m_gpuTimer.BeginFrame(context);
 
-    // RLFN currently uses DirectML inference with an explicit D3D11 CPU
+    // RLFN x2/x4 currently uses DirectML inference with an explicit D3D11 CPU
     // staging bridge, then the existing GPU passes fit the model output to the
     // presentation viewport. Until the first valid AI frame arrives (or when
     // inference temporarily fails), keep FSR1 as a visible fallback.
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Easu);
     bool upscaleOk = false;
-    if (config.mode == UpscaleMode::Rlfn) {
+    if (IsRlfnMode(config.mode)) {
         std::string aiError;
         double inferenceMs = 0.0;
         const bool hasUsableOutput = RunRlfnInference(
