@@ -324,13 +324,21 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         return false;
     }
 
+    // Unbind the render target before using it as a copy source.
+    d3d.GetContext()->OMSetRenderTargets(0, nullptr, nullptr);
+    d3d.GetContext()->Flush();
     d3d.GetContext()->CopyResource(stagingTexture.get(), outputTexture.get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     hr = d3d.GetContext()->Map(
         stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped);
-    if (FAILED(hr) || !mapped.pData) {
-        ars1::LogError("RLFN pipeline smoke test could not read the presented frame: " +
+    if (FAILED(hr)) {
+        ars1::LogError("RLFN pipeline smoke test could not map the presented frame: " +
                        ars1::FormatHResult(hr));
+        return false;
+    }
+    if (!mapped.pData) {
+        d3d.GetContext()->Unmap(stagingTexture.get(), 0);
+        ars1::LogError("RLFN pipeline smoke test mapped the presented frame with a null data pointer.");
         return false;
     }
 
