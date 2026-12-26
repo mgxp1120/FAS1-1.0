@@ -70,10 +70,16 @@ https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
   tensor at that size is about 169 MiB, before intermediate activations and
   other runtime allocations. 960x540 becomes 3840x2160 (about 95 MiB).
   These numbers make full-frame inference a memory-pressure risk on a 4 GB GPU.
-- **Tiling is likely necessary:** process bounded low-resolution tiles with
-  a verified overlap/halo, crop tile borders, and downsample each valid 4x
-  tile into its destination region. Derive the overlap from the model's
-  receptive field and test for seams; do not guess it.
+- **Tiling is likely necessary but is not automatically equivalent:** each
+  RLFB contains ESA (Enhanced Spatial Attention). The official ESA block uses
+  strided convolution, max-pooling, bilinear interpolation back to the feature
+  map size, and attention multiplication. Running ESA independently on crops
+  changes its spatial context and interpolation grid. A simple overlap/halo
+  does not guarantee pixel-identical output to full-frame inference. Before
+  enabling tiles, compare full-frame output with stitched tiled output over
+  several image sizes and patterns, then measure seam error and temporal
+  changes in moving sequences. Treat tile size and overlap as measured model
+  parameters, not guessed constants.
 - **Spatial-only behavior:** RLFN processes each frame independently. It has
   no motion vectors or temporal history, so temporal stability and flicker
   must be tested on moving game scenes.
