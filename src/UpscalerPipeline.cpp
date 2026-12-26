@@ -267,7 +267,6 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnOutputSrv = nullptr;
     m_rlfnOutputTex = nullptr;
     m_rlfnInput.clear();
-    m_rlfnOutput.clear();
     m_rlfnRgba.clear();
     m_rlfnInputWidth = m_rlfnInputHeight = 0;
     m_rlfnReadbackSequence = 0;
@@ -402,10 +401,12 @@ bool UpscalerPipeline::RunRlfnInference(
     uint32_t srcHeight,
     uint32_t targetWidth,
     uint32_t targetHeight,
-    double& inferenceMs,
+    double& workerMs,
+    bool& outputUpdated,
     std::string& error) {
     error.clear();
-    inferenceMs = 0.0;
+    workerMs = 0.0;
+    outputUpdated = false;
     if (!context || !inputSrv || !m_rlfnRuntime.IsInitialized() ||
         srcWidth == 0 || srcHeight == 0 || targetWidth == 0 || targetHeight == 0) {
         error = "RLFN backend is not initialized or received an invalid frame.";
@@ -415,13 +416,12 @@ bool UpscalerPipeline::RunRlfnInference(
         return false;
     }
 
-    bool newOutputReady = false;
     uint32_t completedInputWidth = 0;
     uint32_t completedInputHeight = 0;
     std::string workerError;
     if (m_rlfnWorker.TryTakeCompleted(
-            m_rlfnOutput, completedInputWidth, completedInputHeight,
-            workerError, inferenceMs)) {
+            m_rlfnRgba, completedInputWidth, completedInputHeight,
+            workerError, workerMs)) {
         if (!workerError.empty()) {
             ++m_rlfnConsecutiveFailures;
             if (m_rlfnConsecutiveFailures >= 3u) {
@@ -452,45 +452,11 @@ bool UpscalerPipeline::RunRlfnInference(
         const uint32_t outputHeight = static_cast<uint32_t>(outputHeight64);
         const std::size_t outputPlaneSize =
             static_cast<std::size_t>(outputWidth) * outputHeight;
-        if (m_rlfnOutput.size() != outputPlaneSize * 3u) {
-            error = "RLFN worker output tensor size does not match its model scale.";
+        const uint64_t expectedRgbaBytes =
+            static_cast<uint64_t>(outputPlaneSize) * 4ull;
+        if (expectedRgbaBytes != m_rlfnRgba.size()) {
+            error = "RLFN worker RGBA8 output size does not match its model scale.";
             return m_hasRlfnOutput;
-        }
-
-        // Convert and validate the complete tensor before replacing the
-        // currently displayed texture. If a worker result is malformed,
-        // the last good frame remains available for presentation.
-        try {
-            m_rlfnRgba.resize(outputPlaneSize * 4u);
-        } catch (const std::bad_alloc&) {
-            error = "Not enough system memory to convert the RLFN output frame.";
-            return m_hasRlfnOutput;
-        }
-        auto toByte = [](float value, uint8_t& out) -> bool {
-            if (!std::isfinite(value)) {
-                return false;
-            }
-            // The value is now in [0,255], so adding 0.5 and truncating
-            // matches std::lround for non-negative values without a CRT call
-            // for every output channel in a full-HD frame.
-            const float clamped = std::clamp(value, 0.0f, 255.0f);
-            out = static_cast<uint8_t>(clamped + 0.5f);
-            return true;
-        };
-
-        for (std::size_t i = 0; i < outputPlaneSize; ++i) {
-            uint8_t r = 0, g = 0, b = 0;
-            if (!toByte(m_rlfnOutput[i], r) ||
-                !toByte(m_rlfnOutput[outputPlaneSize + i], g) ||
-                !toByte(m_rlfnOutput[outputPlaneSize * 2u + i], b)) {
-                error = "RLFN produced NaN or infinite pixel values; frame rejected.";
-                return m_hasRlfnOutput;
-            }
-            const std::size_t dst = i * 4u;
-            m_rlfnRgba[dst] = r;
-            m_rlfnRgba[dst + 1u] = g;
-            m_rlfnRgba[dst + 2u] = b;
-            m_rlfnRgba[dst + 3u] = 255u;
         }
 
         if (!m_rlfnOutputTex ||
@@ -534,15 +500,15 @@ bool UpscalerPipeline::RunRlfnInference(
         m_hasRlfnOutput = true;
         m_rlfnOutputTimestamp = std::chrono::steady_clock::now();
         m_rlfnStaleFallbackLogged = false;
-        newOutputReady = true;
+        outputUpdated = true;
         static bool loggedFirstInference = false;
         if (!loggedFirstInference) {
-            LogInfo("RLFN first live inference completed: " +
+            LogInfo("RLFN first live worker result: " +
                 std::to_string(completedInputWidth) + "x" +
                 std::to_string(completedInputHeight) + " input, " +
-                std::to_string(inferenceMs) + " ms model time (" +
-                std::to_string(inferenceMs > 0.0 ? 1000.0 / inferenceMs : 0.0) +
-                " inference FPS). This excludes capture, readback, upload and presentation.");
+                std::to_string(workerMs) + " ms worker time (" +
+                std::to_string(workerMs > 0.0 ? 1000.0 / workerMs : 0.0) +
+                " output FPS). This includes inference and CPU output conversion, but excludes capture readback and D3D11 upload/presentation.");
             loggedFirstInference = true;
         }
     }
@@ -818,6 +784,8 @@ bool UpscalerPipeline::RenderFrame(
     const ViewportRect& dstViewport,
     const AppConfig& config,
     FrameTimings& timings) {
+    timings.aiFrameProduced = false;
+    timings.aiOutputAgeMs = 0.0;
     if (!context || !captureSrv || !backBufferRtv || !m_presentVs || !m_presentPs) {
         return false;
     }
@@ -845,17 +813,26 @@ bool UpscalerPipeline::RenderFrame(
     bool upscaleOk = false;
     if (IsRlfnMode(config.mode)) {
         std::string aiError;
-        double inferenceMs = 0.0;
+        double workerMs = 0.0;
+        bool aiFrameProduced = false;
         const bool hasUsableOutput = RunRlfnInference(
-            context, captureSrv, srcWidth, srcHeight, dstW, dstH, inferenceMs, aiError);
-        timings.aiMs = inferenceMs;
+            context, captureSrv, srcWidth, srcHeight, dstW, dstH,
+            workerMs, aiFrameProduced, aiError);
+        timings.aiMs = workerMs;
+        timings.aiFrameProduced = aiFrameProduced;
         if (!aiError.empty()) {
             LogError(aiError);
         }
         constexpr auto kMaxRlfnOutputAge = std::chrono::milliseconds(1000);
+        const auto outputAge = m_rlfnOutputTimestamp.time_since_epoch().count() != 0
+            ? std::chrono::steady_clock::now() - m_rlfnOutputTimestamp
+            : std::chrono::steady_clock::duration::max();
+        timings.aiOutputAgeMs = m_rlfnOutputTimestamp.time_since_epoch().count() != 0
+            ? std::chrono::duration<double, std::milli>(outputAge).count()
+            : 0.0;
         const bool hasFreshOutput = hasUsableOutput &&
             m_rlfnOutputTimestamp.time_since_epoch().count() != 0 &&
-            (std::chrono::steady_clock::now() - m_rlfnOutputTimestamp) <= kMaxRlfnOutputAge;
+            outputAge <= kMaxRlfnOutputAge;
 
         if (!hasFreshOutput) {
             // Never freeze the game indefinitely on an old AI result. Keep the
