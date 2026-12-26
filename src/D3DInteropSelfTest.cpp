@@ -77,13 +77,11 @@ bool RunD3DInteropSelfTest() {
     textureDesc.BindFlags =
         D3D11_BIND_SHADER_RESOURCE |
         D3D11_BIND_RENDER_TARGET;
-    // D3D11.1's guaranteed NT-handle texture-sharing path uses the
-    // NTHANDLE + KEYEDMUTEX flag combination. The actual cross-API handoff
-    // below is validated with a shared D3D11/D3D12 fence; the keyed-mutex
-    // capability is present for resource-creation compatibility.
-    textureDesc.MiscFlags =
-        D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
-        D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    // This bridge uses a shared D3D11/D3D12 fence for ownership handoff.
+    // Do not set SHARED_KEYEDMUTEX: D3D12 cannot directly acquire/release
+    // IDXGIKeyedMutex, and resources carrying that flag require every
+    // participating device to use AcquireSync/ReleaseSync.
+    textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
     winrt::com_ptr<ID3D11Texture2D> texture11;
     hr = device11->CreateTexture2D(&textureDesc, nullptr, texture11.put());
