@@ -59,9 +59,10 @@ bool RunD3DInteropSelfTest() {
         D3D11_BIND_SHADER_RESOURCE |
         D3D11_BIND_UNORDERED_ACCESS |
         D3D11_BIND_RENDER_TARGET;
-    textureDesc.MiscFlags =
-        D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
-        D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    // Use the NT shared handle plus the shared D3D11/D3D12 fence below.
+    // A keyed mutex is not used by the D3D12 side and must not be combined
+    // with this fence-only ownership protocol.
+    textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
     winrt::com_ptr<ID3D11Texture2D> texture11;
     hr = device11->CreateTexture2D(&textureDesc, nullptr, texture11.put());
