@@ -63,6 +63,7 @@ private:
     winrt::com_ptr<ID3D12CommandQueue> m_d3d12Queue;
     winrt::com_ptr<IDMLDevice> m_dmlDevice;
     HMODULE m_dmlModule = nullptr;
+    const void* m_dmlApi = nullptr;
 #endif
     RlfnExecutionProvider m_provider = RlfnExecutionProvider::Cpu;
 };
