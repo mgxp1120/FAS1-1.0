@@ -119,7 +119,7 @@ bool FindWindowByArg(
     return false;
 }
 
-std::wstring GetRlfnModelPath() {
+std::wstring GetRlfnModelPath(bool x4) {
     std::wstring executablePath(32768, L'\0');
     const DWORD length = ::GetModuleFileNameW(
         nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
@@ -132,7 +132,7 @@ std::wstring GetRlfnModelPath() {
         return {};
     }
     executablePath.resize(slash + 1);
-    executablePath += L"models\\rlfn_ntire_x4.onnx";
+    executablePath += x4 ? L"models\\rlfn_ntire_x4.onnx" : L"models\\rlfn_s_x2.onnx";
     return executablePath;
 }
 
@@ -179,10 +179,21 @@ bool CheckRlfnTensorParity(
 }
 
 bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
-    constexpr uint32_t kSourceWidth = 480;
-    constexpr uint32_t kSourceHeight = 270;
     constexpr uint32_t kOutputWidth = 1920;
     constexpr uint32_t kOutputHeight = 1080;
+
+    ars1::RlfnRuntime cpuReference;
+    if (!cpuReference.Initialize(modelPath, ars1::RlfnExecutionProvider::Cpu)) {
+        ars1::LogError("RLFN pipeline smoke test could not initialize the CPU reference session.");
+        return false;
+    }
+    const uint32_t modelScale = cpuReference.GetScale();
+    if (kOutputWidth % modelScale != 0 || kOutputHeight % modelScale != 0) {
+        ars1::LogError("RLFN model scale does not divide the 1080p pipeline test output.");
+        return false;
+    }
+    const uint32_t kSourceWidth = kOutputWidth / modelScale;
+    const uint32_t kSourceHeight = kOutputHeight / modelScale;
 
     ars1::D3D11Context d3d;
     if (!d3d.InitializeDeviceOnly()) {
@@ -237,11 +248,6 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         }
     }
 
-    ars1::RlfnRuntime cpuReference;
-    if (!cpuReference.Initialize(modelPath, ars1::RlfnExecutionProvider::Cpu)) {
-        ars1::LogError("RLFN pipeline smoke test could not initialize the CPU reference session.");
-        return false;
-    }
     std::vector<float> expectedCpuOutput;
     std::string cpuError;
     if (!cpuReference.Run(
@@ -331,7 +337,7 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
     d3d.GetContext()->ClearRenderTargetView(outputRtv.get(), clearColor);
 
     ars1::AppConfig config{};
-    config.mode = ars1::UpscaleMode::Rlfn;
+    config.mode = modelScale == 2u ? ars1::UpscaleMode::Rlfn : ars1::UpscaleMode::RlfnX4;
     config.enableSharpen = false; // Compare raw DML output against the CPU reference first.
     config.sharpnessStops = 0.25f;
     config.keepAspectRatio = false;
@@ -602,7 +608,7 @@ bool RunRlfnBenchmark(
         char line[256]{};
         std::snprintf(line, sizeof(line),
             "RLFN benchmark %ux%u -> %ux%u: median %.2f ms, %.2f inference FPS (3 measured runs).",
-            width, height, width * 4u, height * 4u, medianMs,
+            width, height, width * runtime.GetScale(), height * runtime.GetScale(), medianMs,
             medianMs > 0.0 ? 1000.0 / medianMs : 0.0);
         ars1::LogInfo(line);
     }
