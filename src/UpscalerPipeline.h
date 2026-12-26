@@ -85,6 +85,8 @@ private:
         uint32_t targetWidth,
         uint32_t targetHeight,
         double& workerMs,
+        double& readbackMs,
+        double& uploadMs,
         bool& outputUpdated,
         std::string& error);
     bool RunRcasPass(
