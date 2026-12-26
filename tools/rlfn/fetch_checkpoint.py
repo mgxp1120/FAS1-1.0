@@ -11,7 +11,7 @@ from pathlib import Path
 
 # GitHub's Git blob object ID and file size from the official upstream repository.
 CHECKPOINT_URL = (
-    "https://raw.githubusercontent.com/bytedance/RLFN/main/"
+    "https://raw.githubusercontent.com/bytedance/RLFN/bccfde91bf8b2de80789ec033a029e6f2a932330/"
     "model_zoo/rlfn_ntire_x4.pth"
 )
 EXPECTED_GIT_BLOB_SHA1 = "ca41d817d30da14e9da7f537a0783205be0a46c2"
