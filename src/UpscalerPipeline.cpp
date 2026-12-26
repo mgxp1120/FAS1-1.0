@@ -168,6 +168,7 @@ bool UpscalerPipeline::InitializeRlfn(
     }
     m_rlfnConsecutiveFailures = 0;
     m_rlfnStaleResultsDropped = 0;
+    m_rlfnAdaptiveInputScalePermille = 1000u;
     m_rlfnDisabledForSession = false;
     if (!m_rlfnRuntime.Initialize(modelPath, provider, m_device)) {
         return false;
@@ -287,6 +288,7 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnStaleFallbackLogged = false;
     m_rlfnConsecutiveFailures = 0;
     m_rlfnStaleResultsDropped = 0;
+    m_rlfnAdaptiveInputScalePermille = 1000u;
     m_rlfnDisabledForSession = false;
 
     m_outputUav = nullptr;
@@ -461,10 +463,21 @@ bool UpscalerPipeline::RunRlfnInference(
             std::chrono::steady_clock::now() - completedCapturedAt).count();
         if (sourceFrameAgeMs > static_cast<double>(kMaxRlfnSourceFrameAge.count())) {
             ++m_rlfnStaleResultsDropped;
-            if (m_rlfnStaleResultsDropped == 1u || (m_rlfnStaleResultsDropped % 30u) == 0u) {
-                LogInfo("RLFN stale inference result discarded: source frame age " +
-                    std::to_string(sourceFrameAgeMs) + " ms exceeded " +
-                    std::to_string(kMaxRlfnSourceFrameAge.count()) + " ms (" +
+            const uint32_t previousScale = m_rlfnAdaptiveInputScalePermille;
+            if (m_rlfnAdaptiveInputScalePermille > 667u) {
+                m_rlfnAdaptiveInputScalePermille = 667u;
+            } else if (m_rlfnAdaptiveInputScalePermille > 500u) {
+                m_rlfnAdaptiveInputScalePermille = 500u;
+            }
+            if (m_rlfnAdaptiveInputScalePermille != previousScale) {
+                LogInfo("RLFN adaptive input resolution reduced to " +
+                    std::to_string(m_rlfnAdaptiveInputScalePermille) +
+                    "% after a stale " + std::to_string(sourceFrameAgeMs) +
+                    " ms inference result; the old frame was discarded.");
+            } else if (m_rlfnStaleResultsDropped == 1u ||
+                       (m_rlfnStaleResultsDropped % 30u) == 0u) {
+                LogInfo("RLFN stale inference result discarded at minimum adaptive input scale: " +
+                    std::to_string(sourceFrameAgeMs) + " ms (" +
                     std::to_string(m_rlfnStaleResultsDropped) + " discarded).");
             }
             return m_hasRlfnOutput;
@@ -558,8 +571,21 @@ bool UpscalerPipeline::RunRlfnInference(
     }
 
     const uint32_t modelScale = m_rlfnRuntime.GetScale();
-    const uint32_t aiWidth = std::max((targetWidth + modelScale - 1u) / modelScale, 16u);
-    const uint32_t aiHeight = std::max((targetHeight + modelScale - 1u) / modelScale, 16u);
+    const uint64_t baseAiWidth =
+        (static_cast<uint64_t>(targetWidth) + modelScale - 1u) / modelScale;
+    const uint64_t baseAiHeight =
+        (static_cast<uint64_t>(targetHeight) + modelScale - 1u) / modelScale;
+    const auto scaleEvenDimension = [this](uint64_t baseDimension) {
+        uint64_t scaled = (baseDimension * m_rlfnAdaptiveInputScalePermille + 500u) / 1000u;
+        scaled = std::max<uint64_t>(scaled, 16u);
+        // Keep dimensions even for predictable model tensor shapes and stride.
+        if (scaled > 16u) {
+            scaled &= ~uint64_t{ 1u };
+        }
+        return static_cast<uint32_t>(std::max<uint64_t>(scaled, 16u));
+    };
+    const uint32_t aiWidth = scaleEvenDimension(baseAiWidth);
+    const uint32_t aiHeight = scaleEvenDimension(baseAiHeight);
     const uint64_t inputPixels = static_cast<uint64_t>(aiWidth) * aiHeight;
     const uint64_t outputWidth64 = static_cast<uint64_t>(aiWidth) * modelScale;
     const uint64_t outputHeight64 = static_cast<uint64_t>(aiHeight) * modelScale;
