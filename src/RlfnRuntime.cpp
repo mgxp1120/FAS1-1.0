@@ -205,4 +205,142 @@ bool RlfnRuntime::Run(
 #endif
 }
 
+
+RlfnWorker::~RlfnWorker() {
+    Stop();
+}
+
+bool RlfnWorker::Start(RlfnRuntime* runtime) {
+    if (!runtime || !runtime->IsInitialized()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_thread.joinable()) {
+        return false;
+    }
+    m_runtime = runtime;
+    m_stop = false;
+    m_hasInput = false;
+    m_busy = false;
+    m_hasOutput = false;
+    m_completedError.clear();
+    m_completedMs = 0.0;
+    try {
+        m_thread = std::thread(&RlfnWorker::ThreadMain, this);
+    } catch (const std::system_error& ex) {
+        m_runtime = nullptr;
+        LogError(std::string("Could not start RLFN inference worker: ") + ex.what());
+        return false;
+    }
+    return true;
+}
+
+void RlfnWorker::Stop() {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stop = true;
+    }
+    m_cv.notify_all();
+    if (m_thread.joinable()) {
+        m_thread.join();
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_runtime = nullptr;
+    m_hasInput = false;
+    m_busy = false;
+    m_hasOutput = false;
+    m_input.clear();
+    m_completedOutput.clear();
+    m_completedError.clear();
+    m_inputWidth = 0;
+    m_inputHeight = 0;
+    m_completedMs = 0.0;
+}
+
+bool RlfnWorker::CanAcceptInput() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return !m_stop && !m_busy && !m_hasInput && !m_hasOutput && m_runtime;
+}
+
+bool RlfnWorker::Submit(
+    const std::vector<float>& input,
+    uint32_t width,
+    uint32_t height) {
+    if (input.empty() || width == 0 || height == 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_stop || m_busy || m_hasInput || m_hasOutput || !m_runtime) {
+        return false;
+    }
+    try {
+        // Keep a single pending frame only. If inference is busy, callers drop
+        // newer captures rather than building an unbounded latency queue.
+        m_input.assign(input.begin(), input.end());
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    m_inputWidth = width;
+    m_inputHeight = height;
+    m_hasInput = true;
+    m_busy = true;
+    m_cv.notify_one();
+    return true;
+}
+
+bool RlfnWorker::TryTakeCompleted(
+    std::vector<float>& output,
+    uint32_t& inputWidth,
+    uint32_t& inputHeight,
+    std::string& error,
+    double& inferenceMs) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_hasOutput) {
+        return false;
+    }
+    output.swap(m_completedOutput);
+    inputWidth = m_inputWidth;
+    inputHeight = m_inputHeight;
+    error = std::move(m_completedError);
+    inferenceMs = m_completedMs;
+    m_completedError.clear();
+    m_completedMs = 0.0;
+    m_hasOutput = false;
+    return true;
+}
+
+void RlfnWorker::ThreadMain() {
+    for (;;) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_cv.wait(lock, [this] { return m_stop || m_hasInput; });
+        if (m_stop) {
+            break;
+        }
+
+        const float* inputData = m_input.data();
+        const uint32_t width = m_inputWidth;
+        const uint32_t height = m_inputHeight;
+        RlfnRuntime* runtime = m_runtime;
+        lock.unlock();
+
+        const auto start = std::chrono::steady_clock::now();
+        std::string error;
+        const bool ok = runtime && runtime->Run(
+            inputData, width, height, m_completedOutput, error);
+        const double elapsedMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+
+        lock.lock();
+        if (!ok && error.empty()) {
+            error = "RLFN worker failed without a runtime diagnostic.";
+        }
+        m_completedError = std::move(error);
+        m_completedMs = elapsedMs;
+        m_hasInput = false;
+        m_busy = false;
+        m_hasOutput = true;
+        m_cv.notify_all();
+    }
+}
+
 } // namespace ars1
