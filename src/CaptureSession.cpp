@@ -104,7 +104,7 @@ bool CaptureSession::Start(
 
         m_session = m_framePool.CreateCaptureSession(m_item);
 
-        // Cursor alignment: capture cursor inside the frame so it scales 1:1 with the game image.
+        // Keep cursor capture opt-in: scaling a cursor baked into the captured frame moves it away from the native pointer position.
         if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
                 L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
             m_session.IsCursorCaptureEnabled(captureCursor);
