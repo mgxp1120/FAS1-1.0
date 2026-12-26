@@ -307,6 +307,11 @@ int main(int argc, char** argv) {
                 worker.Stop();
                 return 1;
             }
+            if (worker.Submit(input, testWidth, testHeight)) {
+                ars1::LogError("RLFN worker accepted a second frame while one was pending.");
+                worker.Stop();
+                return 1;
+            }
 
             std::vector<float> output;
             uint32_t completedWidth = 0, completedHeight = 0;
