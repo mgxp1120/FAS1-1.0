@@ -178,6 +178,55 @@ bool CheckRlfnTensorParity(
     return true;
 }
 
+bool CheckRlfnRgbaParity(
+    const std::vector<float>& referenceNchw,
+    const std::vector<uint8_t>& actualRgba,
+    uint32_t width,
+    uint32_t height,
+    const char* stage) {
+    const std::size_t planeSize = static_cast<std::size_t>(width) * height;
+    if (width == 0 || height == 0 ||
+        referenceNchw.size() != planeSize * 3u ||
+        actualRgba.size() != planeSize * 4u) {
+        ars1::LogError(std::string(stage) + " RGBA parity failed: tensor sizes differ.");
+        return false;
+    }
+
+    double totalAbsError = 0.0;
+    unsigned maxAbsError = 0;
+    for (std::size_t i = 0; i < planeSize; ++i) {
+        const uint8_t expected[3] = {
+            static_cast<uint8_t>(std::clamp(referenceNchw[i], 0.0f, 255.0f) + 0.5f),
+            static_cast<uint8_t>(std::clamp(referenceNchw[planeSize + i], 0.0f, 255.0f) + 0.5f),
+            static_cast<uint8_t>(std::clamp(referenceNchw[planeSize * 2u + i], 0.0f, 255.0f) + 0.5f)
+        };
+        const std::size_t offset = i * 4u;
+        if (actualRgba[offset + 3u] != 255u) {
+            ars1::LogError(std::string(stage) + " RGBA parity failed: alpha channel is not opaque.");
+            return false;
+        }
+        for (std::size_t channel = 0; channel < 3u; ++channel) {
+            const unsigned delta = static_cast<unsigned>(std::abs(
+                static_cast<int>(actualRgba[offset + channel]) -
+                static_cast<int>(expected[channel])));
+            maxAbsError = std::max(maxAbsError, delta);
+            totalAbsError += delta;
+        }
+    }
+
+    const double meanAbsError = totalAbsError / static_cast<double>(planeSize * 3u);
+    char report[192]{};
+    std::snprintf(report, sizeof(report),
+        "%s RGBA conversion parity: max error %u, mean error %.6f (0..255 scale).",
+        stage, maxAbsError, meanAbsError);
+    if (maxAbsError > 2u || meanAbsError > 0.10) {
+        ars1::LogError(report);
+        return false;
+    }
+    ars1::LogInfo(report);
+    return true;
+}
+
 bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
     ars1::RlfnRuntime cpuReference;
     if (!cpuReference.Initialize(modelPath, ars1::RlfnExecutionProvider::Cpu)) {
@@ -881,7 +930,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
 
-            std::vector<float> output;
+            std::vector<uint8_t> outputRgba;
             uint32_t completedWidth = 0, completedHeight = 0;
             std::string error;
             double elapsedMs = 0.0;
@@ -889,7 +938,7 @@ int main(int argc, char** argv) {
             bool completed = false;
             while (std::chrono::steady_clock::now() < deadline) {
                 if (worker.TryTakeCompleted(
-                        output, completedWidth, completedHeight, error, elapsedMs)) {
+                        outputRgba, completedWidth, completedHeight, error, elapsedMs)) {
                     completed = true;
                     break;
                 }
@@ -901,14 +950,15 @@ int main(int argc, char** argv) {
                 return 1;
             }
 
-            const std::size_t expected =
-                static_cast<std::size_t>(testWidth) * runtime.GetScale() *
-                static_cast<std::size_t>(testHeight) * runtime.GetScale() * 3u;
+            const uint32_t outputWidth = testWidth * runtime.GetScale();
+            const uint32_t outputHeight = testHeight * runtime.GetScale();
+            const std::size_t expectedRgbaBytes =
+                static_cast<std::size_t>(outputWidth) * outputHeight * 4u;
             if (completedWidth != testWidth || completedHeight != testHeight ||
-                output.size() != expected ||
-                !std::all_of(output.begin(), output.end(),
-                    [](float value) { return std::isfinite(value); })) {
-                ars1::LogError("RLFN worker returned an invalid model-scale output tensor.");
+                outputRgba.size() != expectedRgbaBytes ||
+                !std::all_of(outputRgba.begin(), outputRgba.end(),
+                    [](uint8_t) { return true; })) {
+                ars1::LogError("RLFN worker returned an invalid RGBA8 model-scale output.");
                 worker.Stop();
                 return 1;
             }
@@ -926,8 +976,9 @@ int main(int argc, char** argv) {
                         return 1;
                     }
                 }
-                if (!CheckRlfnTensorParity(
-                        cpuExpected, output, "DirectML worker")) {
+                if (!CheckRlfnRgbaParity(
+                        cpuExpected, outputRgba, outputWidth, outputHeight,
+                        "DirectML worker")) {
                     worker.Stop();
                     return 1;
                 }
