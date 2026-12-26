@@ -86,7 +86,7 @@ void UpdateButtons() {
     ::EnableWindow(g_stopButton, running);
 }
 
-void StopEngine() {
+void StopEngine(bool userRequested = true) {
     if (!g_process.hProcess) return;
     if (g_stopEvent) ::SetEvent(g_stopEvent);
     const DWORD wait = ::WaitForSingleObject(g_process.hProcess, 2500);
@@ -104,7 +104,9 @@ void StopEngine() {
     }
     ::ShowWindow(g_window, SW_SHOW);
     ::SetForegroundWindow(g_window);
-    SetStatus(L"Upscaling encerrado.");
+    SetStatus(userRequested
+        ? L"Upscaling encerrado."
+        : L"Motor finalizado. Consulte ARS1.log se isso foi inesperado.");
     UpdateButtons();
 }
 
@@ -264,7 +266,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (IsRunning()) SetStatus(L"Upscaling ativo. Use Parar para encerrar.");
         else if (g_process.hProcess) {
-            StopEngine();
+            StopEngine(false);
         }
         UpdateButtons();
         return 0;
