@@ -83,6 +83,27 @@ jobs:
         shell: pwsh
         run: Remove-Item build/Release/ARS1.log -ErrorAction SilentlyContinue
 
+      - name: Verify complete FAS1 RLFN runtime bundle
+        shell: pwsh
+        run: |
+          $required = @(
+            "build/Release/FAS1.exe",
+            "build/Release/ARS1.exe",
+            "build/Release/onnxruntime.dll",
+            "build/Release/DirectML.dll",
+            "build/Release/models/rlfn_s_x2.onnx",
+            "build/Release/models/rlfn_ntire_x4.onnx"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Missing runtime bundle file: $file"
+            }
+            if ((Get-Item -LiteralPath $file).Length -le 0) {
+              throw "Runtime bundle file is empty: $file"
+            }
+          }
+          Write-Host "Runtime bundle contains both executables, both RLFN models, ONNX Runtime, and DirectML."
+
       - name: Upload FAS1 runtime bundle
         uses: actions/upload-artifact@v4
         with:
