@@ -453,7 +453,7 @@ bool UpscalerPipeline::RunRlfnInference(
                 !toByte(m_rlfnOutput[outputPlaneSize + i], g) ||
                 !toByte(m_rlfnOutput[outputPlaneSize * 2u + i], b)) {
                 error = "RLFN produced NaN or infinite pixel values; frame rejected.";
-                return false;
+                return m_hasRlfnOutput;
             }
             const std::size_t dst = i * 4u;
             m_rlfnRgba[dst] = r;
