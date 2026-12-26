@@ -179,15 +179,17 @@ bool CheckRlfnTensorParity(
 }
 
 bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
-    constexpr uint32_t kOutputWidth = 1920;
-    constexpr uint32_t kOutputHeight = 1080;
-
     ars1::RlfnRuntime cpuReference;
     if (!cpuReference.Initialize(modelPath, ars1::RlfnExecutionProvider::Cpu)) {
         ars1::LogError("RLFN pipeline smoke test could not initialize the CPU reference session.");
         return false;
     }
     const uint32_t modelScale = cpuReference.GetScale();
+    // Keep CI inference bounded while still exercising the x2 path at 720p
+    // output and the x4 path at 1080p output. The production x2 route can
+    // target 1080p and is separately benchmarked at 960x540 model input.
+    const uint32_t kOutputWidth = modelScale == 2u ? 1280u : 1920u;
+    const uint32_t kOutputHeight = modelScale == 2u ? 720u : 1080u;
     if (kOutputWidth % modelScale != 0 || kOutputHeight % modelScale != 0) {
         ars1::LogError("RLFN model scale does not divide the 1080p pipeline test output.");
         return false;
