@@ -116,6 +116,23 @@ bool FindWindowByArg(
     return false;
 }
 
+std::wstring GetRlfnModelPath() {
+    std::wstring executablePath(32768, L'\\0');
+    const DWORD length = ::GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    if (length == 0 || length >= executablePath.size()) {
+        return {};
+    }
+    executablePath.resize(length);
+    const auto slash = executablePath.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return {};
+    }
+    executablePath.resize(slash + 1);
+    executablePath += L"models\\rlfn_ntire_x4.onnx";
+    return executablePath;
+}
+
 void EnableDpiAwareness() {
     using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
     HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
@@ -289,11 +306,6 @@ int main(int argc, char** argv) {
         return passed ? 0 : 1;
     }
 
-    if (config.mode == ars1::UpscaleMode::Rlfn) {
-        ars1::LogError("RLFN AI mode is not runtime-enabled yet. The ONNX model and GPU inference backend are still being integrated; use quality or performance for now.");
-        return 2;
-    }
-
     const auto windows = ars1::WindowEnumerator::Enumerate();
     if (listWindowsOnly) {
         PrintWindowList(windows);
@@ -350,6 +362,17 @@ int main(int argc, char** argv) {
     if (!pipeline.Initialize(d3d.GetDevice(), d3d.GetLinearClampSampler())) {
         return 1;
     }
+    if (config.mode == ars1::UpscaleMode::Rlfn) {
+        const std::wstring modelPath = GetRlfnModelPath();
+        if (modelPath.empty() || ::GetFileAttributesW(modelPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            ars1::LogError("RLFN model not found. Expected models\\rlfn_ntire_x4.onnx beside ARS1.exe.");
+            return 1;
+        }
+        if (!pipeline.InitializeRlfn(modelPath, ars1::RlfnExecutionProvider::DirectML)) {
+            ars1::LogError("Could not initialize the RLFN DirectML backend on the default GPU.");
+            return 1;
+        }
+    }
 
     ars1::CaptureSession capture;
     if (!capture.Start(
@@ -383,7 +406,8 @@ int main(int argc, char** argv) {
         std::string("Running fullscreen (") +
         std::to_string(outputWindow.GetWidth()) + "x" +
         std::to_string(outputWindow.GetHeight()) +
-        ", mode=" + (config.mode == ars1::UpscaleMode::Quality ? "Quality (FSR 1)" : "Performance (Bilinear+RCAS)") +
+        ", mode=" + (config.mode == ars1::UpscaleMode::Quality ? "Quality (FSR 1)" :
+         config.mode == ars1::UpscaleMode::Rlfn ? "RLFN x4 (DirectML)" : "Performance (Bilinear+RCAS)") +
         ", aspect=" + (config.keepAspectRatio ? "keep" : "fill") +
         ", sharpness=" + std::to_string(config.sharpnessStops) +
         ", tearing=" + (d3d.IsTearingSupported() ? "yes" : "no") +
@@ -476,15 +500,17 @@ int main(int argc, char** argv) {
         const double elapsedSec = std::chrono::duration<double>(now - fpsWindowStart).count();
         if (elapsedSec >= 1.0) {
             timings.outputFps = static_cast<double>(framesInWindow) / elapsedSec;
-            const char* upscaleLabel = (config.mode == ars1::UpscaleMode::Quality) ? "EASU" : "Bilinear";
+            const char* upscaleLabel = config.mode == ars1::UpscaleMode::Quality ? "EASU" :
+                config.mode == ars1::UpscaleMode::Rlfn ? "RLFN" : "Bilinear";
             char statsBuf[160]{};
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "FPS: %.1f | %s: %.2f ms | RCAS: %.2f ms | GPU total: %.2f ms",
+                "FPS: %.1f | %s: %.2f ms | AI wall: %.2f ms | RCAS: %.2f ms | GPU total: %.2f ms",
                 timings.outputFps,
                 upscaleLabel,
                 timings.easuMs,
+                timings.aiMs,
                 timings.rcasMs,
                 timings.totalGpuMs);
             ars1::LogInfo(statsBuf);
