@@ -340,6 +340,7 @@ int main(int argc, char** argv) {
         }
 
         std::vector<float> dmlCpuReference;
+        ars1::RlfnRuntime cpuReference;
         if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML) {
             constexpr uint32_t dmlWidth = 32;
             constexpr uint32_t dmlHeight = 48;
@@ -352,7 +353,6 @@ int main(int argc, char** argv) {
             // Produce a CPU reference from the exact same input so the
             // external D3D12 OrtValue path is checked for numerical parity,
             // not just tensor dimensions and finite values.
-            ars1::RlfnRuntime cpuReference;
             if (!cpuReference.Initialize(
                     rlfnSelfTestModel, ars1::RlfnExecutionProvider::Cpu)) {
                 ars1::LogError("Could not initialize CPU reference session for DirectML parity.");
@@ -402,7 +402,7 @@ int main(int argc, char** argv) {
             { 480, 270 }, // 1080p target quarter-resolution
         };
         const std::size_t testSizeCount =
-            rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML ? 3u : 5u;
+            rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML ? 4u : 5u;
         for (std::size_t testIndex = 0; testIndex < testSizeCount; ++testIndex) {
             const auto& size = testSizes[testIndex];
             const uint32_t testWidth = size[0];
@@ -453,12 +453,25 @@ int main(int argc, char** argv) {
                 worker.Stop();
                 return 1;
             }
-            if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML &&
-                testIndex == 0 &&
-                !CheckRlfnTensorParity(
-                    dmlCpuReference, output, "DirectML worker")) {
-                worker.Stop();
-                return 1;
+            if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML) {
+                std::vector<float> cpuExpected;
+                if (testIndex == 0) {
+                    cpuExpected = dmlCpuReference;
+                } else {
+                    std::string cpuError;
+                    if (!cpuReference.Run(
+                            input.data(), testWidth, testHeight,
+                            cpuExpected, cpuError)) {
+                        ars1::LogError("CPU reference inference failed: " + cpuError);
+                        worker.Stop();
+                        return 1;
+                    }
+                }
+                if (!CheckRlfnTensorParity(
+                        cpuExpected, output, "DirectML worker")) {
+                    worker.Stop();
+                    return 1;
+                }
             }
             char result[160]{};
             std::snprintf(result, sizeof(result),
