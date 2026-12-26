@@ -145,9 +145,30 @@ void StartEngine() {
 
     const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
     if (mode == 2 || mode == 3) {
+        const wchar_t* modelName = mode == 2
+            ? L"rlfn_s_x2.onnx"
+            : L"rlfn_ntire_x4.onnx";
+        const std::wstring modelPath = dir + L"\\models\\" + modelName;
+        const std::wstring runtimePath = dir + L"\\onnxruntime.dll";
+        const std::wstring directMlPath = dir + L"\\DirectML.dll";
+        const auto isRegularFile = [](const std::wstring& path) {
+            const DWORD attributes = ::GetFileAttributesW(path.c_str());
+            return attributes != INVALID_FILE_ATTRIBUTES &&
+                (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+        };
+        if (!isRegularFile(modelPath)) {
+            SetStatus(L"Modelo RLFN não encontrado. Verifique a pasta models.");
+            return;
+        }
+        if (!isRegularFile(runtimePath) || !isRegularFile(directMlPath)) {
+            SetStatus(L"Dependências ONNX Runtime/DirectML ausentes. Reextraia o pacote completo do FAS1.");
+            return;
+        }
+    }
+    if (mode == 2 || mode == 3) {
         const wchar_t* warning = mode == 2
             ? L"RLFN-S x2 é experimental e usa DirectML. Foi escolhido para preservar mais detalhes em escalas como 720p para 1080p; o desempenho ainda precisa ser medido na GPU física.\n\nDeseja iniciar o teste?"
-            : L"RLFN NTIRE x4 é experimental e usa DirectML. Ele é mais adequado a escalas de ampliação maiores e pode ser pesado.\\n\\nDeseja iniciar o teste?";
+            : L"RLFN NTIRE x4 é experimental e usa DirectML. Ele é mais adequado a escalas de ampliação maiores e pode ser pesado.\n\nDeseja iniciar o teste?";
         const int answer = ::MessageBoxW(
             g_window, warning, L"FAS1 - RLFN experimental",
             MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
