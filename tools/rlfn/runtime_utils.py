@@ -20,3 +20,15 @@ def create_session(model_path, provider: str):
     return ort.InferenceSession(
         str(model_path), sess_options=options, providers=[provider]
     )
+
+
+def get_model_scale(session) -> int:
+    """Read the scale contract exported into ONNX metadata."""
+    metadata = session.get_modelmeta().custom_metadata_map
+    try:
+        scale = int(metadata["ars1.scale"])
+    except (KeyError, ValueError) as exc:
+        raise RuntimeError("ONNX model must declare integer ars1.scale metadata.") from exc
+    if scale not in (2, 4):
+        raise RuntimeError(f"Unsupported RLFN scale: {scale}.")
+    return scale
