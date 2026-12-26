@@ -14,6 +14,10 @@ spec.loader.exec_module(module)
 
 
 def main() -> int:
+    # Known Git object ID for "blob 4\\0test"; catches a malformed NUL separator.
+    if module.git_blob_sha1(b"test") != "30d74d258442c7c65512eafab474568dd706c430":
+        raise AssertionError("Git blob SHA-1 framing is incorrect")
+
     sample = b"test"
     module.EXPECTED_SIZE = len(sample)
     module.EXPECTED_GIT_BLOB_SHA1 = module.git_blob_sha1(sample)
