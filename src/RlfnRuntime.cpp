@@ -163,6 +163,27 @@ bool RlfnRuntime::Initialize(
             throw std::runtime_error("RLFN ONNX ars1.scale must be 2 or 4.");
         }
         const uint32_t modelScale = static_cast<uint32_t>(parsedScale);
+
+        // The official ByteDance test helper converts RGB uint8 pixels to
+        // float32 and divides by 255 before the network. FAS1's exported ONNX
+        // wrapper keeps the native 0..255 interface, normalizes internally,
+        // and rescales its output back to 0..255. Reject older exports that
+        // accidentally fed byte-scale values directly into the raw network.
+        const auto inputRange = modelMetadata.LookupCustomMetadataMapAllocated(
+            "ars1.input_range", allocator);
+        const auto networkInputRange = modelMetadata.LookupCustomMetadataMapAllocated(
+            "ars1.network_input_range", allocator);
+        const auto outputRange = modelMetadata.LookupCustomMetadataMapAllocated(
+            "ars1.output_range", allocator);
+        if (!inputRange || !networkInputRange || !outputRange ||
+            std::string(inputRange.get()) != "0..255" ||
+            std::string(networkInputRange.get()) != "0..1" ||
+            std::string(outputRange.get()) != "0..255") {
+            throw std::runtime_error(
+                "RLFN ONNX preprocessing contract is missing or incompatible; "
+                "expected external input/output 0..255 with network input normalized to 0..1.");
+        }
+
         auto inputName = session->GetInputNameAllocated(0, allocator);
         auto outputName = session->GetOutputNameAllocated(0, allocator);
         if (!inputName || !outputName) {
