@@ -60,6 +60,36 @@ frame, and drops older queued frames. It skips pre-downscale work while the
 inference worker is busy. This reduces avoidable CPU/GPU synchronization stalls
 but does not remove CPU tensor conversion, DirectML inference, or output upload.
 
+## RX 560 first in-game log and capture recovery
+
+The first Subnautica log on an RX 560 showed the actual limitation more clearly
+than the software-adapter CI:
+
+- RLFN-S x2 processed a 960x540 input in about 1.5 seconds (roughly 0.66
+  inference FPS). This is far below real-time frame cadence.
+- RLFN NTIRE x4 processed a 480x270 input in about 274 ms (roughly 3.65
+  inference FPS). It is faster because it receives one quarter of the target
+  width and height, but it still cannot generate a new AI frame at 40-60 FPS.
+- The FAS1 counter was previously labelled simply FPS. It counted successful
+  output presentations, not neural-network inference throughput. It now logs
+  Present FPS and Capture FPS separately.
+- The log also showed multi-second gaps with zero new captured/presented frames
+  in both RLFN and FSR modes. That points to a Windows.Graphics.Capture delivery
+  stall independent of the AI model.
+
+A foreground capture watchdog now recreates the Windows.Graphics.Capture frame
+pool after 1.5 seconds without a newly acquired frame. It does not restart the
+game or D3D device. The next hardware run must confirm whether this recovers
+the observed capture stalls; CI can compile this path but cannot validate the
+actual WGC/AMD driver behavior.
+
+RLFN is a spatial, single-frame super-resolution model, not a temporal model.
+It does not use motion vectors, previous frames, or temporal accumulation.
+Therefore the current freezes are not evidence of a temporal-AI bug. The
+stale-output fallback handles delayed AI results; the capture watchdog addresses
+the separate case where the game continues rendering but WGC stops delivering
+new frames. These two problems must be measured independently.
+
 ## Runtime design decision
 
 Use ONNX Runtime with a DirectML execution provider for the first native
