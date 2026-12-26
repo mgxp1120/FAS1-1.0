@@ -382,18 +382,116 @@ bool UpscalerPipeline::RunRlfnInference(
     uint32_t srcHeight,
     uint32_t targetWidth,
     uint32_t targetHeight,
+    double& inferenceMs,
     std::string& error) {
     error.clear();
+    inferenceMs = 0.0;
     if (!context || !inputSrv || !m_rlfnRuntime.IsInitialized() ||
         srcWidth == 0 || srcHeight == 0 || targetWidth == 0 || targetHeight == 0) {
         error = "RLFN backend is not initialized or received an invalid frame.";
         return false;
     }
 
-    // RLFN is a 4x model. Feed it approximately one quarter of the target
-    // dimensions instead of blindly running 4x on the full captured frame.
-    // This keeps the network output close to the presentation resolution and
-    // controls activation/output memory on 4 GB GPUs.
+    bool newOutputReady = false;
+    uint32_t completedInputWidth = 0;
+    uint32_t completedInputHeight = 0;
+    std::string workerError;
+    if (m_rlfnWorker.TryTakeCompleted(
+            m_rlfnOutput, completedInputWidth, completedInputHeight,
+            workerError, inferenceMs)) {
+        if (!workerError.empty()) {
+            error = workerError;
+            return false;
+        }
+        if (completedInputWidth == 0 || completedInputHeight == 0) {
+            error = "RLFN worker returned invalid output dimensions.";
+            return false;
+        }
+
+        const uint64_t outputWidth64 = static_cast<uint64_t>(completedInputWidth) * 4u;
+        const uint64_t outputHeight64 = static_cast<uint64_t>(completedInputHeight) * 4u;
+        if (outputWidth64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+            outputHeight64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+            error = "RLFN worker output exceeds the D3D11 texture dimension limit.";
+            return false;
+        }
+        const uint32_t outputWidth = static_cast<uint32_t>(outputWidth64);
+        const uint32_t outputHeight = static_cast<uint32_t>(outputHeight64);
+        const std::size_t outputPlaneSize =
+            static_cast<std::size_t>(outputWidth) * outputHeight;
+        if (m_rlfnOutput.size() != outputPlaneSize * 3u) {
+            error = "RLFN worker output tensor size does not match its x4 dimensions.";
+            return false;
+        }
+
+        if (!m_rlfnOutputTex ||
+            m_rlfnOutputWidth != outputWidth ||
+            m_rlfnOutputHeight != outputHeight) {
+            m_rlfnOutputSrv = nullptr;
+            m_rlfnOutputTex = nullptr;
+
+            D3D11_TEXTURE2D_DESC outputDesc{};
+            outputDesc.Width = outputWidth;
+            outputDesc.Height = outputHeight;
+            outputDesc.MipLevels = 1;
+            outputDesc.ArraySize = 1;
+            outputDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            outputDesc.SampleDesc.Count = 1;
+            outputDesc.Usage = D3D11_USAGE_DEFAULT;
+            outputDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            HRESULT hr = m_device->CreateTexture2D(
+                &outputDesc, nullptr, m_rlfnOutputTex.put());
+            if (FAILED(hr)) {
+                error = "Could not create RLFN output texture: " + FormatHResult(hr);
+                return false;
+            }
+            hr = m_device->CreateShaderResourceView(
+                m_rlfnOutputTex.get(), nullptr, m_rlfnOutputSrv.put());
+            if (FAILED(hr)) {
+                error = "Could not create RLFN output SRV: " + FormatHResult(hr);
+                m_rlfnOutputTex = nullptr;
+                return false;
+            }
+            m_rlfnOutputWidth = outputWidth;
+            m_rlfnOutputHeight = outputHeight;
+        }
+
+        m_rlfnRgba.resize(outputPlaneSize * 4u);
+        auto toByte = [](float value, uint8_t& out) -> bool {
+            if (!std::isfinite(value)) {
+                return false;
+            }
+            const long rounded = std::lround(value);
+            out = static_cast<uint8_t>(std::clamp(rounded, 0L, 255L));
+            return true;
+        };
+
+        for (std::size_t i = 0; i < outputPlaneSize; ++i) {
+            uint8_t r = 0, g = 0, b = 0;
+            if (!toByte(m_rlfnOutput[i], r) ||
+                !toByte(m_rlfnOutput[outputPlaneSize + i], g) ||
+                !toByte(m_rlfnOutput[outputPlaneSize * 2u + i], b)) {
+                error = "RLFN produced NaN or infinite pixel values; frame rejected.";
+                return false;
+            }
+            const std::size_t dst = i * 4u;
+            m_rlfnRgba[dst] = r;
+            m_rlfnRgba[dst + 1u] = g;
+            m_rlfnRgba[dst + 2u] = b;
+            m_rlfnRgba[dst + 3u] = 255u;
+        }
+
+        context->UpdateSubresource(
+            m_rlfnOutputTex.get(), 0, nullptr, m_rlfnRgba.data(), outputWidth * 4u, 0);
+        newOutputReady = true;
+    }
+
+    // Keep at most one inference in flight. Drop new captures while busy
+    // rather than building an unbounded queue of stale frames.
+    if (!m_rlfnWorker.CanAcceptInput()) {
+        return newOutputReady;
+    }
+
     const uint32_t aiWidth = std::max((targetWidth + 3u) / 4u, 16u);
     const uint32_t aiHeight = std::max((targetHeight + 3u) / 4u, 16u);
     const uint64_t inputPixels = static_cast<uint64_t>(aiWidth) * aiHeight;
@@ -403,21 +501,21 @@ bool UpscalerPipeline::RunRlfnInference(
         outputWidth64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         outputHeight64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
         error = "RLFN target is too large for the current full-frame diagnostic path.";
-        return false;
+        return newOutputReady;
     }
 
     winrt::com_ptr<ID3D11Resource> sourceResource;
     inputSrv->GetResource(sourceResource.put());
     if (!sourceResource) {
         error = "Could not retrieve the captured D3D11 resource for RLFN.";
-        return false;
+        return newOutputReady;
     }
 
     winrt::com_ptr<ID3D11Texture2D> sourceTexture;
     HRESULT hr = sourceResource->QueryInterface(IID_PPV_ARGS(sourceTexture.put()));
     if (FAILED(hr) || !sourceTexture) {
         error = "RLFN capture resource is not a D3D11 texture.";
-        return false;
+        return newOutputReady;
     }
 
     D3D11_TEXTURE2D_DESC sourceDesc{};
@@ -426,11 +524,9 @@ bool UpscalerPipeline::RunRlfnInference(
         sourceDesc.Width < srcWidth || sourceDesc.Height < srcHeight ||
         sourceDesc.SampleDesc.Count != 1) {
         error = "RLFN currently expects a single-sample BGRA8 capture texture.";
-        return false;
+        return newOutputReady;
     }
 
-    // Downscale on the D3D11 GPU before readback. The RLFN model then performs
-    // its trained 4x reconstruction to the target viewport dimensions.
     if (!m_rlfnInputTex ||
         m_rlfnInputWidth != aiWidth ||
         m_rlfnInputHeight != aiHeight) {
@@ -450,19 +546,19 @@ bool UpscalerPipeline::RunRlfnInference(
         hr = m_device->CreateTexture2D(&inputDesc, nullptr, m_rlfnInputTex.put());
         if (FAILED(hr)) {
             error = "Could not create RLFN pre-downscale texture: " + FormatHResult(hr);
-            return false;
+            return newOutputReady;
         }
         hr = m_device->CreateShaderResourceView(
             m_rlfnInputTex.get(), nullptr, m_rlfnInputSrv.put());
         if (FAILED(hr)) {
             error = "Could not create RLFN pre-downscale SRV: " + FormatHResult(hr);
-            return false;
+            return newOutputReady;
         }
         hr = m_device->CreateUnorderedAccessView(
             m_rlfnInputTex.get(), nullptr, m_rlfnInputUav.put());
         if (FAILED(hr)) {
             error = "Could not create RLFN pre-downscale UAV: " + FormatHResult(hr);
-            return false;
+            return newOutputReady;
         }
         m_rlfnInputWidth = aiWidth;
         m_rlfnInputHeight = aiHeight;
@@ -470,7 +566,7 @@ bool UpscalerPipeline::RunRlfnInference(
 
     if (!RunBilinearPass(context, inputSrv, m_rlfnInputUav.get(), aiWidth, aiHeight)) {
         error = "D3D11 pre-downscale pass for RLFN failed.";
-        return false;
+        return newOutputReady;
     }
 
     if (!m_rlfnStagingTex ||
@@ -490,21 +586,21 @@ bool UpscalerPipeline::RunRlfnInference(
         hr = m_device->CreateTexture2D(&stagingDesc, nullptr, m_rlfnStagingTex.put());
         if (FAILED(hr)) {
             error = "Could not create RLFN readback texture: " + FormatHResult(hr);
-            return false;
+            return newOutputReady;
         }
         m_rlfnStagingWidth = aiWidth;
         m_rlfnStagingHeight = aiHeight;
         m_rlfnStagingFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 
-    // Diagnostic bridge only: synchronous D3D11 readback is not the final
-    // GPU-resident D3D11/D3D12 interoperability design.
+    // Diagnostic bridge reads back only the reduced model input, not the full
+    // captured frame. GPU-resident D3D11/D3D12 interop remains future work.
     context->CopyResource(m_rlfnStagingTex.get(), m_rlfnInputTex.get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     hr = context->Map(m_rlfnStagingTex.get(), 0, D3D11_MAP_READ, 0, &mapped);
     if (FAILED(hr) || !mapped.pData) {
-        error = "Could not map RLFN capture readback texture: " + FormatHResult(hr);
-        return false;
+        error = "Could not map RLFN pre-downscale readback texture: " + FormatHResult(hr);
+        return newOutputReady;
     }
 
     const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
@@ -515,82 +611,18 @@ bool UpscalerPipeline::RunRlfnInference(
         for (uint32_t x = 0; x < aiWidth; ++x) {
             const std::size_t pixelIndex = static_cast<std::size_t>(y) * aiWidth + x;
             const std::size_t offset = static_cast<std::size_t>(x) * 4u;
-            m_rlfnInput[pixelIndex] = static_cast<float>(row[offset]); // R
-            m_rlfnInput[planeSize + pixelIndex] = static_cast<float>(row[offset + 1u]); // G
-            m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset + 2u]); // B
+            m_rlfnInput[pixelIndex] = static_cast<float>(row[offset]);
+            m_rlfnInput[planeSize + pixelIndex] = static_cast<float>(row[offset + 1u]);
+            m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset + 2u]);
         }
     }
     context->Unmap(m_rlfnStagingTex.get(), 0);
 
-    if (!m_rlfnRuntime.Run(m_rlfnInput.data(), aiWidth, aiHeight, m_rlfnOutput, error)) {
-        return false;
+    if (!m_rlfnWorker.Submit(m_rlfnInput, aiWidth, aiHeight) && !newOutputReady) {
+        error = "RLFN worker did not accept the latest frame.";
     }
-
-    const uint32_t outputWidth = static_cast<uint32_t>(outputWidth64);
-    const uint32_t outputHeight = static_cast<uint32_t>(outputHeight64);
-    if (!m_rlfnOutputTex ||
-        m_rlfnOutputWidth != outputWidth ||
-        m_rlfnOutputHeight != outputHeight) {
-        m_rlfnOutputSrv = nullptr;
-        m_rlfnOutputTex = nullptr;
-
-        D3D11_TEXTURE2D_DESC outputDesc{};
-        outputDesc.Width = outputWidth;
-        outputDesc.Height = outputHeight;
-        outputDesc.MipLevels = 1;
-        outputDesc.ArraySize = 1;
-        outputDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        outputDesc.SampleDesc.Count = 1;
-        outputDesc.Usage = D3D11_USAGE_DEFAULT;
-        outputDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        hr = m_device->CreateTexture2D(&outputDesc, nullptr, m_rlfnOutputTex.put());
-        if (FAILED(hr)) {
-            error = "Could not create RLFN output texture: " + FormatHResult(hr);
-            return false;
-        }
-        hr = m_device->CreateShaderResourceView(
-            m_rlfnOutputTex.get(), nullptr, m_rlfnOutputSrv.put());
-        if (FAILED(hr)) {
-            error = "Could not create RLFN output SRV: " + FormatHResult(hr);
-            m_rlfnOutputTex = nullptr;
-            return false;
-        }
-        m_rlfnOutputWidth = outputWidth;
-        m_rlfnOutputHeight = outputHeight;
-    }
-
-    const std::size_t outputPlaneSize =
-        static_cast<std::size_t>(outputWidth) * outputHeight;
-    m_rlfnRgba.resize(outputPlaneSize * 4u);
-    auto toByte = [](float value, uint8_t& out) -> bool {
-        if (!std::isfinite(value)) {
-            return false;
-        }
-        const long rounded = std::lround(value);
-        out = static_cast<uint8_t>(std::clamp(rounded, 0L, 255L));
-        return true;
-    };
-
-    for (std::size_t i = 0; i < outputPlaneSize; ++i) {
-        uint8_t r = 0, g = 0, b = 0;
-        if (!toByte(m_rlfnOutput[i], r) ||
-            !toByte(m_rlfnOutput[outputPlaneSize + i], g) ||
-            !toByte(m_rlfnOutput[outputPlaneSize * 2u + i], b)) {
-            error = "RLFN produced NaN or infinite pixel values; frame rejected.";
-            return false;
-        }
-        const std::size_t dst = i * 4u;
-        m_rlfnRgba[dst] = r;
-        m_rlfnRgba[dst + 1u] = g;
-        m_rlfnRgba[dst + 2u] = b;
-        m_rlfnRgba[dst + 3u] = 255u;
-    }
-
-    context->UpdateSubresource(
-        m_rlfnOutputTex.get(), 0, nullptr, m_rlfnRgba.data(), outputWidth * 4u, 0);
-    return true;
+    return newOutputReady;
 }
-
 
 bool UpscalerPipeline::RunRcasPass(
     ID3D11DeviceContext* context,
