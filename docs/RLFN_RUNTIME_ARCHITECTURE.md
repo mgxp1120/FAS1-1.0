@@ -30,9 +30,15 @@ larger scaling ratios. Both official test paths use RGB tensors multiplied by
 255; FAS1 therefore uses NCHW RGB float32 in the 0..255 range. The exporter
 stores the model scale in ONNX metadata, and the native runtime validates and
 uses that value for tensor dimensions.
-The model repository reports 0.317 million parameters and 19.70 GFLOPs for
-its published 256x256 input benchmark; that published measurement is not a
-prediction of FAS1 performance on an RX 560.
+The official ByteDance test helper converts RGB pixels to NCHW float32
+and divides by 255 before inference, so the network itself expects values in
+0..1. FAS1's ONNX export wraps this official network with a 0..255 external
+input/output contract: input is divided by 255 before the network and the
+network output is multiplied by 255 for the native renderer. Runtime metadata
+checks enforce this preprocessing contract. The model repository reports
+0.317 million parameters and 19.70 GFLOPs for its published 256x256 input
+benchmark; that published measurement is not a prediction of FAS1 performance
+on an RX 560.
 
 Sources:
 - https://github.com/bytedance/RLFN
