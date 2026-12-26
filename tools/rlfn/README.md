@@ -1,13 +1,11 @@
 # RLFN x4 experiment for FAS1
 
 This folder prepares and validates the official ByteDance RLFN NTIRE x4 model.
-FAS1 now contains a native ONNX Runtime C++ session and a diagnostic D3D11 frame
-bridge. The game-renderer bridge deliberately still uses CPU staging readback/upload;
-the external-buffer test currently uses CPU upload/readback too. These tests
-validate DML resource binding and cross-API sharing separately, but the actual
-GPU preprocessing -> DML tensor -> shared output texture path is not integrated
-yet. It is not the final high-performance game path and is not released
-through the launcher yet.
+FAS1 contains a native ONNX Runtime C++ session, a bounded DirectML worker, and
+an end-to-end D3D11 render path. The launcher exposes RLFN as an explicitly
+experimental mode with a confirmation prompt. The current game-renderer bridge
+still uses CPU staging readback and CPU-to-D3D11 upload; it is a correctness
+implementation, not the intended high-performance GPU-resident design.
 
 ## 1. Obtain the upstream model
 
@@ -118,42 +116,77 @@ post-processing and presentation, so it is not the game's final FPS.
   backend needs explicit shared GPU resources and synchronization.
 - Do not launch a Python subprocess once per frame. The final backend must
   keep the model session alive and process frames in-process.
-- The C++ backend, interactive settings UI, performance telemetry and
-  fallback behavior are subsequent stages. See
-  docs/RLFN_RUNTIME_ARCHITECTURE.md for the integration design.
+- The current launcher exposes RLFN only after an experimental-mode warning.
+  The engine keeps an FSR fallback before the first AI result and on inference
+  errors, and it continues presenting the last valid AI frame while the worker
+  is busy. See docs/RLFN_RUNTIME_ARCHITECTURE.md for the current architecture
+  and remaining hardware validation gates.
 
 
-## Native runtime and current release gate
+## Native runtime and current validation status
 
-The C++ engine now links the pinned ONNX Runtime DirectML package, creates a
-D3D12 device and compute queue on the same DXGI adapter as the existing D3D11
-renderer, and initializes ONNX Runtime through the DML1 API. The required
-DirectML smoke test also wraps caller-owned D3D12 input/output buffers as DML
-OrtValues using `CreateGPUAllocationFromD3DResource`. A separate selftest opens
-a D3D11 shared texture in D3D12 and verifies cross-API fence handoff. The diagnostic frame
-path uses a D3D11 bilinear pass to reduce the captured frame to roughly one
-quarter of the target viewport, reads that smaller texture into a staging
-texture, and converts RGBA to NCHW RGB. A bounded single-flight worker runs the
-resident ONNX session off the render thread; when a result is ready, the render
-thread uploads the x4 output to a D3D11 texture and uses the existing GPU
-bilinear pass only if the output dimensions need a final fit. New captures are
-dropped while inference is busy instead of accumulating stale frames.
+The Windows engine links the pinned ONNX Runtime DirectML package and matching
+DirectML redistributable. It creates a D3D12 device and compute queue on the
+same DXGI adapter as the D3D11 renderer, creates the DirectML device, and
+initializes the resident ONNX Runtime session through the DML1 API.
 
-This is an explicit correctness bridge, not the intended real-time architecture:
-it still performs synchronous CPU readback and CPU-to-D3D11 upload, and currently
-limits model input to 1 megapixel. Inference itself runs on a bounded worker, but
-output cadence is still limited by model throughput. It may be too slow for game use. The launcher therefore
-keeps RLFN marked **em integração** and refuses to start it; the engine also
-requires an explicit diagnostic-only command-line flag before the game path can
-run. Do not ask users to benchmark it as a playable upscaler yet.
+The current frame path is:
 
-CI now builds the Windows C++ runtime, packages ONNX Runtime and its matching
-DirectML redistributable, and runs a native CPU smoke test against the actual
-official ONNX model at multiple dynamic sizes. The official checkpoint and
-PyTorch/ONNX parity checks remain in CI. The next work is mapping D3D12 tensor buffers into ONNX Runtime DML allocations,
-GPU preprocessing/postprocessing through shared D3D11 textures, tiling/memory
-validation, and end-to-end measurements on the RX 560 before RLFN is enabled in
-the launcher.
+1. Capture a selected window through Windows.Graphics.Capture.
+2. Downscale on the D3D11 GPU to approximately one quarter of the target
+   viewport dimensions (480x270 for a 1920x1080 target).
+3. Read the reduced texture back through a D3D11 staging texture and convert
+   BGRA/RGBA pixels into the model's NCHW RGB float tensor.
+4. Submit at most one frame to the background DirectML worker. New captures
+   are dropped while inference is busy rather than queued indefinitely.
+5. Convert the x4 output tensor to RGBA, upload it to a D3D11 texture, apply
+   the optional RCAS pass, and present it.
+6. Keep the most recent valid AI output visible while the next inference runs.
+   Before the first valid AI result, or after an inference error, use FSR1 as
+   a temporary fallback instead of showing a blank frame.
+
+The current path is a correctness bridge. CPU staging readback and CPU-to-D3D11
+upload still occur each inference, and the model input is capped at 1 megapixel.
+It is not a zero-copy GPU pipeline and the output cadence is limited by model
+throughput. It may be too slow for real-time game use on some GPUs.
+
+### What Windows CI currently validates
+
+The GitHub Actions Windows job builds the Release binaries, checks embedded
+shaders, runs native CPU and DirectML inference against the official checkpoint,
+tests D3D12 external tensor buffers, and runs an end-to-end 1920x1080 frame
+pipeline test. The end-to-end test compares the complete DirectML output with a
+CPU reference. The latest validated run reported maximum per-channel pixel
+error of 1 and mean error of 0.000092 on the 0..255 scale. It also passed the
+initial FSR fallback, RCAS post-processing, and cached-frame presentation tests.
+
+Important limitation: the Windows-hosted CI runner used **Microsoft Basic
+Render Driver**, not a physical AMD GPU. The D3D11/D3D12 shared-texture pixel
+test therefore logs a skip on that software adapter. CI proves the model and
+software execution path build and pass its synthetic tests, but it does not
+prove RX 560 performance, physical-driver interoperability, capture behavior
+in every game, or stability in moving scenes.
+
+### Remaining hardware validation
+
+- Run the packaged app on a physical AMD GPU, beginning with the RX 560.
+- Verify DirectML selects the intended AMD adapter and that the first inference
+  completes without device removal, driver errors, or excessive memory use.
+- Test windowed and borderless games, resize handling, HDR/SDR formats, and
+  supported capture paths. Protected content, exclusive fullscreen, and
+  anti-cheat restrictions can still prevent capture; compatibility with every
+  game cannot be guaranteed.
+- Measure end-to-end latency, output cadence, dropped frames, and memory use.
+  Do not advertise 60 FPS until measurements on the target hardware demonstrate
+  it.
+- Test static and moving scenes for flicker, artifacts, and visual stability.
+- The current model-input downscale sacrifices captured source detail to keep
+  the x4 output near the display resolution. Tiling or GPU-resident sharing may
+  improve performance later, but must be measured against the full-frame model.
+
+The launcher labels RLFN as **experimental** and asks for confirmation before
+starting it. It is available for controlled testing, not presented as a
+performance-validated replacement for FSR or Lossless Scaling.
 
 
 ## Runtime integration notes (December 2026)
