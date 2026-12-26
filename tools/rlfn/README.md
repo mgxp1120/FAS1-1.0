@@ -115,7 +115,7 @@ post-processing and presentation, so it is not the game's final FPS.
 
 The launcher now exposes **AI Super Resolution (RLFN x4) - em integração** as a visible mode, but deliberately blocks startup for that selection. The command-line engine also accepts `--mode rlfn` only to return a clear "not runtime-enabled" diagnostic. It will never silently substitute FSR or bilinear for an AI request.
 
-This is an honest UI/configuration milestone, not a working game upscaler yet. The remaining blockers are the verified pretrained checkpoint, ONNX export/parity validation, and a resident C++ inference backend with a viable GPU resource-sharing path. FSR Quality and Bilinear Performance remain available.
+This is an honest UI/configuration milestone, not a working game upscaler yet. A dedicated CI job now downloads the pinned official checkpoint, exports it using the pinned upstream architecture, compares PyTorch and ONNX Runtime outputs, and validates the real exported graph. A resident C++ inference backend with a viable GPU resource-sharing path remains a separate blocker. FSR Quality and Bilinear Performance remain available.
 
 
 ## Runtime integration notes (December 2026)
@@ -124,4 +124,4 @@ The current renderer is D3D11. ONNX Runtime's DirectML execution provider uses D
 
 DirectML also requires sequential session execution, disabled memory-pattern optimization, and serialized calls to a given session. DirectML is currently in sustained engineering; Microsoft's current Windows guidance points new Windows deployments toward WinML. FAS1 will keep the runtime boundary isolated so the provider can be changed without rewriting capture/presentation.
 
-The next runtime milestone is to validate the exact exported RLFN graph and its fixed x4 output contract, then benchmark the full capture-to-present path. References: [ONNX Runtime DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html) and [ONNX Runtime on Windows](https://onnxruntime.ai/docs/get-started/with-windows.html).
+The next runtime milestone after real-checkpoint export/parity is to design and benchmark a resident inference path and the full capture-to-present pipeline. References: [ONNX Runtime DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html) and [ONNX Runtime on Windows](https://onnxruntime.ai/docs/get-started/with-windows.html).
