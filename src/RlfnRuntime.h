@@ -9,6 +9,7 @@
 #include <vector>
 #include <winrt/base.h>
 #include <d3d11.h>
+#include <windows.h>
 
 #ifdef ARS1_HAS_ONNXRUNTIME
 #include <onnxruntime_cxx_api.h>
@@ -61,6 +62,7 @@ private:
     winrt::com_ptr<ID3D12Device> m_d3d12Device;
     winrt::com_ptr<ID3D12CommandQueue> m_d3d12Queue;
     winrt::com_ptr<IDMLDevice> m_dmlDevice;
+    HMODULE m_dmlModule = nullptr;
 #endif
     RlfnExecutionProvider m_provider = RlfnExecutionProvider::Cpu;
 };
