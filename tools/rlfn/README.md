@@ -1,8 +1,10 @@
 # RLFN x4 experiment for FAS1
 
 This folder prepares and validates the official ByteDance RLFN NTIRE x4 model.
-It is a standalone model-conversion and image-validation stage, not yet a
-real-time game backend. The current FAS1 renderer remains unchanged.
+FAS1 now contains a native ONNX Runtime C++ session and a diagnostic D3D11 frame
+bridge. The bridge deliberately uses CPU staging readback/upload to validate
+correctness; it is not the final high-performance game path and is not released
+through the launcher yet.
 
 ## 1. Obtain the upstream model
 
@@ -114,11 +116,27 @@ post-processing and presentation, so it is not the game's final FPS.
   docs/RLFN_RUNTIME_ARCHITECTURE.md for the integration design.
 
 
-## Current FAS1 integration status
+## Native runtime and current release gate
 
-The launcher now exposes **AI Super Resolution (RLFN x4) - em integração** as a visible mode, but deliberately blocks startup for that selection. The command-line engine also accepts `--mode rlfn` only to return a clear "not runtime-enabled" diagnostic. It will never silently substitute FSR or bilinear for an AI request.
+The C++ engine now links the pinned ONNX Runtime DirectML package, loads the
+RLFN model once, and exposes a native inference smoke test. The diagnostic frame
+path reads the D3D11 capture into a staging texture, converts BGRA to NCHW RGB,
+runs the resident ONNX session, uploads the x4 output to a D3D11 texture, then
+uses the existing GPU bilinear pass to fit the presentation viewport.
 
-This is an honest UI/configuration milestone, not a working game upscaler yet. A dedicated CI job now downloads and verifies the pinned official checkpoint, exports it using the pinned upstream architecture, compares PyTorch and ONNX Runtime outputs, and validates the real exported graph. The first full run passed: the official checkpoint loaded strictly, ONNX graph checking passed, numerical parity passed (max absolute error 0.0111694; mean absolute error 0.00127957), and three dynamic input sizes produced exact 4x output shapes. A resident C++ inference backend with a viable GPU resource-sharing path remains a separate blocker. FSR Quality and Bilinear Performance remain available.
+This is an explicit correctness bridge, not the intended real-time architecture:
+it performs synchronous CPU readback and upload and currently limits full-frame
+input to 1 megapixel. It may be too slow for game use. The launcher therefore
+keeps RLFN marked **em integração** and refuses to start it; the engine also
+requires an explicit diagnostic-only command-line flag before the game path can
+run. Do not ask users to benchmark it as a playable upscaler yet.
+
+CI now builds the Windows C++ runtime, packages ONNX Runtime and its matching
+DirectML redistributable, and runs a native CPU smoke test against the actual
+official ONNX model at multiple dynamic sizes. The official checkpoint and
+PyTorch/ONNX parity checks remain in CI. The next work is GPU-resident
+D3D11/D3D12 interop, tiling/memory validation, and end-to-end measurements on
+the RX 560 before RLFN is enabled in the launcher.
 
 
 ## Runtime integration notes (December 2026)
