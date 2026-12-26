@@ -410,10 +410,14 @@ bool UpscalerPipeline::RunRlfnInference(
     uint32_t targetWidth,
     uint32_t targetHeight,
     double& workerMs,
+    double& readbackMs,
+    double& uploadMs,
     bool& outputUpdated,
     std::string& error) {
     error.clear();
     workerMs = 0.0;
+    readbackMs = 0.0;
+    uploadMs = 0.0;
     outputUpdated = false;
     if (!context || !inputSrv || !m_rlfnRuntime.IsInitialized() ||
         srcWidth == 0 || srcHeight == 0 || targetWidth == 0 || targetHeight == 0) {
@@ -503,8 +507,11 @@ bool UpscalerPipeline::RunRlfnInference(
             m_hasRlfnOutput = false;
         }
 
+        const auto uploadStart = std::chrono::steady_clock::now();
         context->UpdateSubresource(
             m_rlfnOutputTex.get(), 0, nullptr, m_rlfnRgba.data(), outputWidth * 4u, 0);
+        uploadMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - uploadStart).count();
         m_hasRlfnOutput = true;
         m_rlfnOutputTimestamp = std::chrono::steady_clock::now();
         m_rlfnStaleFallbackLogged = false;
@@ -640,6 +647,7 @@ bool UpscalerPipeline::RunRlfnInference(
     // Poll event queries without waiting. If multiple readbacks completed
     // while the inference worker was busy, keep the newest one and discard
     // older captures instead of feeding stale frames into the model.
+    const auto readbackStart = std::chrono::steady_clock::now();
     if (m_rlfnWorker.CanAcceptInput()) {
         RlfnReadbackSlot* newestReady = nullptr;
         for (auto& slot : m_rlfnReadbackSlots) {
@@ -718,6 +726,9 @@ bool UpscalerPipeline::RunRlfnInference(
         }
     }
 
+    readbackMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - readbackStart).count();
+
     // Avoid running the pre-downscale shader when no readback slot is free or
     // while the AI worker is busy. This saves GPU work on frames we will drop.
     if (m_rlfnWorker.CanAcceptInput()) {
@@ -793,6 +804,8 @@ bool UpscalerPipeline::RenderFrame(
     const AppConfig& config,
     FrameTimings& timings) {
     timings.aiFrameProduced = false;
+    timings.aiReadbackMs = 0.0;
+    timings.aiUploadMs = 0.0;
     if (!context || !captureSrv || !backBufferRtv || !m_presentVs || !m_presentPs) {
         return false;
     }
@@ -821,11 +834,15 @@ bool UpscalerPipeline::RenderFrame(
     if (IsRlfnMode(config.mode)) {
         std::string aiError;
         double workerMs = 0.0;
+        double readbackMs = 0.0;
+        double uploadMs = 0.0;
         bool aiFrameProduced = false;
         const bool hasUsableOutput = RunRlfnInference(
             context, captureSrv, srcWidth, srcHeight, dstW, dstH,
-            workerMs, aiFrameProduced, aiError);
+            workerMs, readbackMs, uploadMs, aiFrameProduced, aiError);
         timings.aiMs = workerMs;
+        timings.aiReadbackMs = readbackMs;
+        timings.aiUploadMs = uploadMs;
         timings.aiFrameProduced = aiFrameProduced;
         if (!aiError.empty()) {
             LogError(aiError);
