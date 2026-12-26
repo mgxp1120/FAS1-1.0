@@ -8,9 +8,10 @@ has been demonstrated.
 
 The current capture path supplies an ID3D11ShaderResourceView from
 Windows.Graphics.Capture. UpscalerPipeline::RenderFrame runs FSR EASU or Bilinear, optionally runs RCAS,
-then presents a D3D11 texture. A diagnostic RLFN branch now exists: it reads
-back the captured texture, invokes a resident ONNX Runtime session, uploads the
-x4 output, and uses the existing bilinear pass for presentation. The launcher
+then presents a D3D11 texture. A diagnostic RLFN branch now exists: it downsamples the capture to the target
+quarter-resolution on D3D11, reads back the smaller tensor input, submits it to
+a resident ONNX Runtime worker, uploads completed x4 output, and presents it
+through the existing D3D11 pipeline. The launcher
 still blocks RLFN game launch until the high-performance path is validated.
 
 RLFN cannot be dropped into an HLSL compute-shader slot. It is a convolutional
@@ -43,33 +44,43 @@ currently Direct3D 11. A production-quality path should therefore use a
 GPU-to-GPU resource bridge rather than downloading every captured frame to
 system memory:
 
-1. Copy the captured frame into a dedicated, single-mip D3D11 shared texture.
-   The texture needs the sharing flags and format/layout expected by the
-   D3D12 side. The captured WGC surface itself must not be assumed shareable.
-2. Open the shared texture on the matching D3D12 device.
-3. Use explicit synchronization between D3D11 and D3D12 before reading and
-   after inference. A keyed mutex/fence design must be validated on the target
-   Windows and AMD driver versions.
-4. Convert the shared image into the model's NCHW float tensor layout and
-   bind input/output resources to ONNX Runtime/DirectML.
-5. Convert/downsample the 4x model output into the existing D3D11 output
-   texture for presentation.
-6. Keep resource allocation and model initialization out of the per-frame
-   hot path. Recreate only when the input/output dimensions change.
+1. Create a dedicated, single-mip D3D11 shared texture for the preprocessed
+   input. AMD's guide uses `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` and recommends
+   `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX`; the captured WGC surface itself must
+   not be assumed shareable.
+2. Create or obtain the D3D12 device for the same DXGI adapter as the D3D11
+   device. Create the DML device and compute queue from that D3D12 device, then
+   initialize ONNX Runtime through its DML1 provider API.
+3. Open the D3D11 shared texture and shared fence on the D3D12 device. Use
+   explicit fence handoff between the D3D11 and D3D12 queues; validate ordering
+   and resource states on the target Windows and AMD driver versions.
+4. Convert the shared image into the model's NCHW float tensor layout on GPU,
+   map the D3D12 tensor resource to an ONNX Runtime DML allocation, and bind
+   input/output OrtValues to the session.
+5. Convert the model output tensor into a shared D3D12 texture that the D3D11
+   device can open and sample for presentation.
+6. Keep shared-resource allocation, fence creation, and model initialization
+   out of the per-frame hot path. Recreate only when dimensions change.
 
-AMD GPUOpen documents a D3D11/D3D12 shared-texture and fence approach for
-ONNX Runtime + DirectML interoperability:
-https://gpuopen.com/learn/onnx-directlml-execution-provider-guide-part2/
+AMD GPUOpen documents both parts of this path: creating a DML device and queue
+from an existing D3D12 device, mapping D3D12 resources to ONNX Runtime tensors,
+and sharing D3D11/D3D12 textures with fences. Its guide notes that D3D11-to-
+D3D12 sharing is texture-based, uses single-mip resources, and requires explicit
+synchronization:
+- https://gpuopen.com/learn/onnx-directlml-execution-provider-guide-part1/
+- https://gpuopen.com/learn/onnx-directlml-execution-provider-guide-part2/
 
 ONNX Runtime documents the DirectML provider and its D3D12 requirements:
 https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
 
 ## Important implementation constraints
 
-- **4x output size:** 1280x720 becomes 5120x2880. A single FP32 RGB output
-  tensor at that size is about 169 MiB, before intermediate activations and
-  other runtime allocations. 960x540 becomes 3840x2160 (about 95 MiB).
-  These numbers make full-frame inference a memory-pressure risk on a 4 GB GPU.
+- **4x output size and working resolution:** a direct 1280x720 model input would
+  produce 5120x2880 and about 169 MiB of FP32 RGB output. The diagnostic path
+  instead feeds approximately one quarter of the target viewport (480x270 for
+  1080p, 320x180 for 720p), so the model output is close to the display size.
+  A 4K target still produces about 95 MiB of FP32 RGB output before activations.
+  These allocations remain a memory-pressure risk on a 4 GB GPU.
 - **Tiling is likely necessary but is not automatically equivalent:** each
   RLFB contains ESA (Enhanced Spatial Attention). The official ESA block uses
   strided convolution, max-pooling, bilinear interpolation back to the feature
@@ -115,8 +126,9 @@ and drops captures rather than accumulating a latency queue.
 1. Export the official checkpoint and pass ONNX graph validation. (Done in CI.)
 2. Compare PyTorch and ONNX Runtime outputs on multiple dimensions. (Done for
    CPU ONNX Runtime; DirectML parity still needs a target-GPU check.)
-3. Pass native C++ ONNX Runtime smoke tests against the official model at
-   multiple dynamic input sizes. (Being checked in Windows CI.)
+3. Pass native C++ ONNX Runtime worker smoke tests against the official model
+   at multiple dynamic input sizes, including 320x180 and 480x270. (Passed in
+   Windows CI for the validated commit.)
 4. Replace the diagnostic CPU staging bridge with validated GPU-resident
    D3D11/D3D12 sharing and explicit synchronization.
 5. Verify adapter identity: the D3D11 and D3D12 resources must refer to the
@@ -136,9 +148,9 @@ target hardware demonstrate it.
 
 ## Runtime provider constraints
 
-The current FAS1 renderer is D3D11, while ONNX Runtime's DirectML provider is D3D12-backed. Its DML1 interface can accept a DirectML device and D3D12 command queue, but both must share the same parent D3D12 device. This is not a drop-in bridge for the existing captured D3D11 texture. Any GPU-resident implementation must explicitly design and validate resource sharing and synchronization.
+The current FAS1 renderer is D3D11, while ONNX Runtime's DirectML provider is D3D12-backed. The DML1 interface accepts a DirectML device and D3D12 command queue created from the same parent D3D12 device. A D3D11 texture can be shared to that device through a DXGI shared handle, but it must be created with the required sharing flags and coordinated with a shared fence. The model's NCHW float tensor still needs a GPU preprocessing/postprocessing layout conversion; merely opening the D3D11 texture as an ID3D12Resource does not make it a ready-to-use tensor.
 
-DirectML session constraints: disable memory-pattern optimization, use sequential execution, and serialize calls to a session. The provider is in sustained engineering; Microsoft's current Windows guidance recommends evaluating WinML for new Windows deployments. Keep the inference backend abstracted so provider choice can be revisited.
+DirectML session constraints: disable memory-pattern optimization, use sequential execution, and serialize calls to a session. AMD also notes that `Ort::Session::Run` can introduce CPU synchronization even when tensors stay on GPU, so GPU sharing reduces data movement but does not guarantee zero CPU wait. The provider is in sustained engineering; Microsoft's current Windows guidance recommends evaluating WinML for new Windows deployments. Keep the inference backend abstracted so provider choice can be revisited.
 
 References:
 - https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
