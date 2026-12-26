@@ -164,7 +164,15 @@ bool UpscalerPipeline::InitializeRlfn(
         LogError("RLFN initialization requires an initialized D3D11 pipeline.");
         return false;
     }
-    return m_rlfnRuntime.Initialize(modelPath, provider);
+    if (!m_rlfnRuntime.Initialize(modelPath, provider)) {
+        return false;
+    }
+    if (!m_rlfnWorker.Start(&m_rlfnRuntime)) {
+        LogError("Could not start the bounded RLFN inference worker.");
+        m_rlfnRuntime.Shutdown();
+        return false;
+    }
+    return true;
 }
 
 bool UpscalerPipeline::EnsureConstantBuffers() {
@@ -243,6 +251,7 @@ bool UpscalerPipeline::EnsureWorkingTextures(uint32_t width, uint32_t height) {
 
 void UpscalerPipeline::Shutdown() {
     m_gpuTimer.Shutdown();
+    m_rlfnWorker.Stop();
     m_rlfnRuntime.Shutdown();
     m_rlfnInputUav = nullptr;
     m_rlfnInputSrv = nullptr;
@@ -703,18 +712,19 @@ bool UpscalerPipeline::RenderFrame(
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Easu);
     bool upscaleOk = false;
     if (config.mode == UpscaleMode::Rlfn) {
-        const auto aiStart = std::chrono::steady_clock::now();
         std::string aiError;
-        if (!RunRlfnInference(context, captureSrv, srcWidth, srcHeight, dstW, dstH, aiError)) {
+        double inferenceMs = 0.0;
+        const bool hasNewOutput = RunRlfnInference(
+            context, captureSrv, srcWidth, srcHeight, dstW, dstH, inferenceMs, aiError);
+        timings.aiMs = inferenceMs;
+        if (!aiError.empty()) {
             LogError(aiError);
-            timings.aiMs = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - aiStart).count();
+        }
+        if (!hasNewOutput) {
             m_gpuTimer.EndPass(context, GpuTimer::Pass::Easu);
             m_gpuTimer.EndFrame(context, timings);
             return false;
         }
-        timings.aiMs = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - aiStart).count();
         if (m_rlfnOutputWidth == dstW && m_rlfnOutputHeight == dstH) {
             // The x4 model already produced the exact viewport dimensions.
             // Copy into the shared intermediate texture so RCAS/present can
