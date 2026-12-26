@@ -7,7 +7,22 @@
     "layout": "NCHW",
     "channels": "RGB",
     "dtype": "float32",
-    "range": [0, 255]
+    "range": [0, 255],
+    "meaning": "FAS1 ONNX external input; normalized by the export wrapper before network inference"
+  },
+  "network_input": {
+    "layout": "NCHW",
+    "channels": "RGB",
+    "dtype": "float32",
+    "range": [0, 1],
+    "normalization": "divide external input by 255.0"
+  },
+  "output": {
+    "layout": "NCHW",
+    "channels": "RGB",
+    "dtype": "float32",
+    "range": [0, 255],
+    "meaning": "FAS1 ONNX output after multiplying the official network output by 255"
   },
   "models": [
     {
