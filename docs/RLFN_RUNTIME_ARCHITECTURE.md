@@ -7,12 +7,13 @@ has been demonstrated.
 ## Current FAS1 path
 
 The current capture path supplies an ID3D11ShaderResourceView from
-Windows.Graphics.Capture. UpscalerPipeline::RenderFrame runs FSR EASU or Bilinear, optionally runs RCAS,
-then presents a D3D11 texture. A diagnostic RLFN branch now exists: it downsamples the capture to the target
-quarter-resolution on D3D11, reads back the smaller tensor input, submits it to
-a resident ONNX Runtime worker, uploads completed x4 output, and presents it
-through the existing D3D11 pipeline. The launcher
-still blocks RLFN game launch until the high-performance path is validated.
+Windows.Graphics.Capture. UpscalerPipeline::RenderFrame runs FSR EASU or Bilinear,
+optionally runs RCAS, then presents a D3D11 texture. The RLFN branch downsamples
+the capture to approximately one quarter of the target dimensions on D3D11,
+reads back the reduced tensor input, submits it to a resident ONNX Runtime
+DirectML worker, uploads the completed x4 output, and presents it through the
+same D3D11 pipeline. The launcher exposes this path as an explicitly
+experimental mode with a confirmation prompt; it is not performance validated.
 
 RLFN cannot be dropped into an HLSL compute-shader slot. It is a convolutional
 neural network exported as an ONNX graph and needs an inference runtime.
@@ -109,55 +110,74 @@ https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
   provider-management capabilities. Keep the runtime provider behind an
   interface so that this choice can evolve.
 
-## Implemented diagnostic bridge (not the final real-time path)
+## Implemented RLFN frame path and validation status
 
-The current diagnostic implementation first downsamples the capture on the
-D3D11 GPU to approximately one quarter of the target viewport dimensions, then
-uses D3D11 readback -> CPU NCHW tensor -> a bounded single-flight ONNX Runtime
-DirectML worker -> CPU output tensor -> RGBA conversion -> D3D11 upload. For a
-1080p target, RLFN receives about 480x270 and returns 1920x1080. This lowers
-inference work and memory, but also discards some captured source detail before
-reconstruction. Inference runs off the render thread and new frames are dropped
-while it is busy; readback and upload still synchronize through system memory.
-Model input is capped at 1 megapixel.
-The command-line engine requires an explicit `--experimental-rlfn` flag and the
-launcher refuses to start this path. It must not be treated as a playable or
-performance-validated upscaler. The worker keeps at most one inference in flight
-and drops captures rather than accumulating a latency queue.
+The current render integration is a correctness-first CPU staging bridge:
 
-The native DirectML runtime now obtains the DXGI adapter from FAS1's active
-D3D11 device, creates a matching D3D12 device and compute queue, creates the
-`IDMLDevice` from that D3D12 device, and initializes ONNX Runtime with the DML1
-API. This satisfies the same-parent-device requirement. An optional diagnostic
-method also wraps caller-owned D3D12 input/output buffers with
-`CreateGPUAllocationFromD3DResource` and binds them as DML OrtValues; it still
-uses CPU upload/readback and is not yet part of the renderer. The game path
-continues to use CPU tensors and does not yet share the final output texture.
+1. D3D11 bilinear prepass downsamples the captured frame to approximately one
+   quarter of the output viewport (480x270 for a 1920x1080 target).
+2. A D3D11 staging texture is mapped on the CPU and converted from BGRA/RGBA
+   into NCHW RGB float32 values.
+3. A bounded single-flight worker runs the resident ONNX Runtime DirectML
+   session. New captures are dropped while inference is busy.
+4. The x4 output is validated, converted to RGBA bytes, and uploaded into a
+   D3D11 texture.
+5. The output is fitted to the viewport if needed, optionally sharpened by
+   RCAS, and presented.
+6. The last valid AI output remains visible while the next inference runs.
+   Before the first valid AI result, and when inference fails, the existing
+   FSR1 path is used as a temporary fallback.
 
-## Acceptance gates before exposing RLFN in the launcher
+The path still reads the reduced frame back to CPU and uploads the inference
+result back to D3D11. It is not GPU-resident or zero-copy. The model input has a
+1-megapixel guard, and inference throughput determines how often a new AI frame
+can be presented. The launcher now exposes RLFN as **experimental**, after a
+warning/confirmation prompt; this does not mean performance or physical-GPU
+compatibility has been established.
 
-1. Export the official checkpoint and pass ONNX graph validation. (Done in CI.)
-2. Compare PyTorch and ONNX Runtime outputs on multiple dimensions. (Done for
-   CPU ONNX Runtime; DirectML parity still needs a target-GPU check.)
-3. Pass native C++ ONNX Runtime worker smoke tests against the official model
-   at multiple dynamic input sizes, including 320x180 and 480x270. (Passed in
-   Windows CI for the validated commit.)
-4. Replace the diagnostic CPU staging bridge with validated GPU-resident
-   D3D11/D3D12 sharing and explicit synchronization.
-5. Verify adapter identity: the D3D11 and D3D12 resources must refer to the
-   intended GPU, not silently route inference to another adapter.
-6. Validate tiling, activation/output memory, and seams against full-frame
-   inference before enabling larger game resolutions.
-7. Measure inference, transfer, preprocessing, postprocessing, and end-to-end
-   frame latency separately on the RX 560.
-8. Test static and moving scenes for seams, sharpening artifacts, and
-   frame-to-frame instability.
-9. Enable the RLFN launcher option only after initialization, fallback, and
-   failure handling work in a release build.
+The native DirectML runtime obtains the DXGI adapter from FAS1's active D3D11
+device, creates a matching D3D12 device and compute queue, creates the
+`IDMLDevice` from that D3D12 device, and initializes ONNX Runtime through the
+DML1 API. The DML external-resource test wraps caller-owned D3D12 input/output
+buffers with `CreateGPUAllocationFromD3DResource` and binds them as DML OrtValues.
+This separate diagnostic path currently uses CPU upload/readback; it is not
+the game renderer's resource path.
 
-The feature must not be advertised as 60 FPS until end-to-end tests on the
-target hardware demonstrate it.
+### Windows CI evidence
 
+The Windows CI build passes shader compilation, native CPU inference, DirectML
+worker inference, external D3D12 tensor-buffer inference, and a synthetic
+end-to-end 1920x1080 render test. The end-to-end test compares the entire
+DirectML-presented image to a CPU reference. The latest validated run measured
+a maximum per-channel pixel error of 1 and a mean error of 0.000092 on the
+0..255 scale. Initial FSR fallback, RCAS post-processing, and cached-frame
+presentation also passed.
+
+The Windows-hosted runner selected **Microsoft Basic Render Driver**, a
+software adapter. Therefore the shared D3D11/D3D12 texture pixel test explicitly
+skipped its physical-GPU portion. These results verify the build and software
+adapter execution path; they do not measure AMD GPU performance or prove
+shared-texture interoperability on the RX 560.
+
+### Remaining acceptance gates on physical hardware
+
+1. Run the packaged build on the RX 560 with a current AMD driver and confirm
+   DirectML is using the intended AMD adapter.
+2. Verify the actual D3D11/D3D12 shared-texture and shared-fence test on that
+   physical adapter. The current game path does not yet depend on zero-copy
+   shared textures, but this remains necessary before replacing CPU staging.
+3. Test Windows.Graphics.Capture against several real games in windowed and
+   borderless modes, with resize/minimize/restore. Protected windows, exclusive
+   fullscreen, anti-cheat restrictions, and unsupported HDR formats can limit
+   capture; universal compatibility cannot be guaranteed.
+4. Measure capture, preprocessing, inference, output conversion, RCAS, and
+   presentation latency separately; record frame cadence, dropped frames, and
+   memory use.
+5. Test static and moving 3D scenes for visual artifacts, flicker, and stability.
+6. Consider GPU-resident D3D11/D3D12 sharing, tiling, or a different provider
+   only after measuring the current pipeline and validating numerical quality.
+7. Do not advertise 60 FPS or comparable performance to dedicated upscalers
+   until the target GPU demonstrates it in end-to-end testing.
 
 ## Runtime provider constraints
 
