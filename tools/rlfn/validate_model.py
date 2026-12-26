@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 import onnxruntime as ort
+from runtime_utils import create_session
 
 
 def check_tensor_type(info, expected: str) -> None:
@@ -40,7 +41,10 @@ def main() -> int:
     if args.provider not in available:
         parser.error(f"Provider unavailable: {args.provider}. Available: {available}")
 
-    session = ort.InferenceSession(str(args.model), providers=[args.provider])
+    try:
+        session = create_session(args.model, args.provider)
+    except RuntimeError as exc:
+        parser.error(str(exc))
     inputs, outputs = session.get_inputs(), session.get_outputs()
     if len(inputs) != 1 or len(outputs) != 1:
         raise RuntimeError(f"Expected one input and one output; got {len(inputs)} and {len(outputs)}")
@@ -55,7 +59,7 @@ def main() -> int:
     if isinstance(out.shape[1], int) and out.shape[1] != 3:
         raise RuntimeError("Output must use NCHW RGB with three channels.")
 
-    print(f"ONNX checker: PASS | provider: {args.provider}")
+    print(f"ONNX checker: PASS | provider: {session.get_providers()}")
     print(f"Input: {inp.name} {inp.shape} {inp.type}")
     print(f"Output: {out.name} {out.shape} {out.type}")
 
