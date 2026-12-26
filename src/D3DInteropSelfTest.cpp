@@ -2,6 +2,8 @@
 #include "Common.h"
 
 #include <winrt/base.h>
+#include <cstddef>
+#include <cstdint>
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_2.h>
