@@ -108,14 +108,18 @@ public:
 
     bool CanAcceptInput() const;
     bool Submit(const std::vector<float>& input, uint32_t width, uint32_t height);
+    // Transfers ownership of a prepared frame to avoid another full tensor copy.
+    bool Submit(std::vector<float>&& input, uint32_t width, uint32_t height);
 
     // Returns true only when a new inference result (or error) is ready.
+    // Optionally returns the consumed input allocation for reuse by the caller.
     bool TryTakeCompleted(
         std::vector<uint8_t>& outputRgba,
         uint32_t& inputWidth,
         uint32_t& inputHeight,
         std::string& error,
-        double& workerMs);
+        double& workerMs,
+        std::vector<float>* recycledInputBuffer = nullptr);
 
 private:
     void ThreadMain();
