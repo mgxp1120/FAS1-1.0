@@ -42,7 +42,8 @@ void PrintUsage() {
         << "  ARS1.exe --sharpness <0.0..2.0>      RCAS sharpness in stops (0.0 = max, default 0.25)\n"
         << "  ARS1.exe --keep-aspect               Keep aspect ratio (black bars) instead of filling screen\n"
         << "  ARS1.exe --vsync                     Enable VSync presentation\n"
-        << "  ARS1.exe --no-cursor                 Disable cursor capture\n"
+        << "  ARS1.exe --capture-cursor            Embed and scale the cursor with the captured image (may look offset)\n"
+        << "  ARS1.exe --no-cursor                 Keep the native desktop cursor (default)\n"
         << "  ARS1.exe --stop-event <name>         Named event used by the FAS1 launcher\n"
         << "Hotkeys while running:\n"
         << "  Ctrl+Shift+S                         Stop upscaling and exit\n"
@@ -152,6 +153,8 @@ int main(int argc, char** argv) {
             config.keepAspectRatio = false;
         } else if (std::strcmp(arg, "--vsync") == 0) {
             config.useVSync = true;
+        } else if (std::strcmp(arg, "--capture-cursor") == 0) {
+            config.captureCursor = true;
         } else if (std::strcmp(arg, "--no-cursor") == 0) {
             config.captureCursor = false;
         } else if (std::strcmp(arg, "--mode") == 0 && i + 1 < argc) {
@@ -271,6 +274,7 @@ int main(int argc, char** argv) {
         ", mode=" + (config.mode == ars1::UpscaleMode::Quality ? "Quality (FSR 1)" : "Performance (Bilinear+RCAS)") +
         ", aspect=" + (config.keepAspectRatio ? "keep" : "fill") +
         ", sharpness=" + std::to_string(config.sharpnessStops) +
+        ", cursor=" + (config.captureCursor ? "embedded" : "native") +
         ", tearing=" + (d3d.IsTearingSupported() ? "yes" : "no") +
         ").");
     ars1::LogInfo(">>> Press Ctrl+Shift+S at any time to STOP upscaling and exit. <<<");
