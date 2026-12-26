@@ -787,12 +787,35 @@ bool RlfnWorker::Submit(
     return true;
 }
 
+bool RlfnWorker::Submit(
+    std::vector<float>&& input,
+    uint32_t width,
+    uint32_t height) {
+    if (input.empty() || width == 0 || height == 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_stop || m_busy || m_hasInput || m_hasOutput || !m_runtime) {
+        return false;
+    }
+    // Move the caller's allocation into the worker. The caller can receive
+    // this same allocation back through TryTakeCompleted after inference.
+    m_input = std::move(input);
+    m_inputWidth = width;
+    m_inputHeight = height;
+    m_hasInput = true;
+    m_busy = true;
+    m_cv.notify_one();
+    return true;
+}
+
 bool RlfnWorker::TryTakeCompleted(
     std::vector<uint8_t>& outputRgba,
     uint32_t& inputWidth,
     uint32_t& inputHeight,
     std::string& error,
-    double& workerMs) {
+    double& workerMs,
+    std::vector<float>* recycledInputBuffer) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_hasOutput) {
         return false;
@@ -800,6 +823,9 @@ bool RlfnWorker::TryTakeCompleted(
     outputRgba.swap(m_completedRgba);
     inputWidth = m_inputWidth;
     inputHeight = m_inputHeight;
+    if (recycledInputBuffer) {
+        recycledInputBuffer->swap(m_input);
+    }
     error = std::move(m_completedError);
     workerMs = m_completedMs;
     m_completedError.clear();
