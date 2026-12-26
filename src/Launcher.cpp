@@ -148,6 +148,10 @@ void StartEngine() {
     }
 
     const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
+    if (mode == 2) {
+        SetStatus(L"RLFN AI ainda não está disponível: o modelo ONNX e o backend GPU estão em integração. Selecione Quality (FSR 1) ou Performance.");
+        return;
+    }
     const wchar_t* modeArg = (mode == 1) ? L"performance" : L"quality";
     std::wostringstream sharpnessArg;
     sharpnessArg << std::fixed << std::setprecision(2) << sharpness;
@@ -211,10 +215,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             reinterpret_cast<HMENU>(ID_MODE), nullptr, nullptr);
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Quality (FSR 1)"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Performance (Bilinear)"));
+        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN x4) - em integração"));
         ::SendMessageW(g_modeCombo, CB_SETCURSEL, 0, 0);
         ::SendMessageW(g_modeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         addLabel(270, 126, 210, L"Nitidez RCAS (0 a 2)");
+        addLabel(24, 226, 472, L"RLFN: modo experimental; ainda não habilitado para jogos.");
         g_sharpnessEdit = ::CreateWindowW(L"EDIT", L"0.40", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             WS_BORDER | ES_AUTOHSCROLL, 270, 150, 100, 26, hwnd,
             reinterpret_cast<HMENU>(ID_SHARPNESS), nullptr, nullptr);
@@ -225,10 +231,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             hwnd, reinterpret_cast<HMENU>(ID_ASPECT), nullptr, nullptr);
         ::SendMessageW(g_aspectCheck, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
-        g_startButton = addButton(ID_START, 24, 244, 150, L"Iniciar upscaling");
-        g_stopButton = addButton(ID_STOP, 184, 244, 110, L"Parar");
+        g_startButton = addButton(ID_START, 24, 264, 150, L"Iniciar upscaling");
+        g_stopButton = addButton(ID_STOP, 184, 264, 110, L"Parar");
         g_status = ::CreateWindowW(L"STATIC", L"Carregando janelas...",
-            WS_CHILD | WS_VISIBLE, 24, 294, 472, 42, hwnd, reinterpret_cast<HMENU>(ID_STATUS), nullptr, nullptr);
+            WS_CHILD | WS_VISIBLE, 24, 314, 472, 42, hwnd, reinterpret_cast<HMENU>(ID_STATUS), nullptr, nullptr);
         ::SendMessageW(g_status, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         ::SendMessageW(g_aspectCheck, BM_SETCHECK, BST_CHECKED, 0);
         RefreshWindows();
@@ -273,7 +279,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     g_window = ::CreateWindowExW(0, wc.lpszClassName, L"FAS1 - Upscaling",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 540, 400, nullptr, nullptr, instance, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, 540, 430, nullptr, nullptr, instance, nullptr);
     if (!g_window) return 1;
     ::SetTimer(g_window, 1, 750, nullptr);
     ::ShowWindow(g_window, show);
