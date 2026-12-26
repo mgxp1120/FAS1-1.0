@@ -44,8 +44,10 @@ installation that exposes DmlExecutionProvider. Verify available providers:
 python -c "import onnxruntime as o; print(o.get_available_providers())"
 ~~~
 
-DirectML image inference does not mean the FAS1 D3D11 frame pipeline is
-already connected to DirectML.
+The image and benchmark tools share a session helper that configures sequential
+execution and disables memory-pattern optimization, as required by DirectML.
+DirectML image inference does not mean the FAS1 D3D11 frame pipeline is already
+connected to DirectML.
 
 ## 3. Export and validate the checkpoint
 
@@ -88,7 +90,8 @@ python tools/rlfn/benchmark.py --model assets\models\rlfn_ntire_x4.onnx --input 
 ~~~
 
 Use CPUExecutionProvider if DirectML is not available. The reported FPS is
-model-inference-only throughput. It excludes capture, GPU resource transfers,
+model-inference-only throughput. The tools also verify that image inference
+returns finite values with the expected exact 4x output dimensions. It excludes capture, GPU resource transfers,
 post-processing and presentation, so it is not the game's final FPS.
 
 ## Integration constraints
