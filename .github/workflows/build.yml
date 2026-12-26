@@ -54,3 +54,7 @@ jobs:
 
       - name: Test checkpoint integrity checks
         run: python tools/rlfn/test_fetch_checkpoint.py
+
+      - name: Test ONNX Runtime session configuration
+        working-directory: tools/rlfn
+        run: python test_runtime_utils.py
