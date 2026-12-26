@@ -34,6 +34,7 @@ std::vector<ars1::WindowInfo> g_windows;
 PROCESS_INFORMATION g_process{};
 HANDLE g_stopEvent = nullptr;
 std::wstring g_stopEventName;
+bool g_requestedRlfn = false;
 
 std::wstring Quote(const std::wstring& value) {
     std::wstring out = L"\"";
@@ -98,6 +99,7 @@ void StopEngine(bool userRequested = true) {
     ::CloseHandle(g_process.hThread);
     ::CloseHandle(g_process.hProcess);
     g_process = {};
+    g_requestedRlfn = false;
     if (g_stopEvent) {
         ::CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
@@ -193,6 +195,7 @@ void StartEngine() {
         return;
     }
 
+    g_requestedRlfn = (mode == 2);
     SetStatus(mode == 2
         ? L"Inicializando RLFN experimental (DirectML)..."
         : L"Inicializando captura e upscaling...");
@@ -264,7 +267,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_TIMER:
-        if (IsRunning()) SetStatus(L"Upscaling ativo. Use Parar para encerrar.");
+        if (IsRunning()) {
+            SetStatus(g_requestedRlfn
+                ? L"RLFN experimental ativo. Se houver fallback, consulte ARS1.log."
+                : L"Upscaling ativo. Use Parar para encerrar.");
+        }
         else if (g_process.hProcess) {
             StopEngine(false);
         }
