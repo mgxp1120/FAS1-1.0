@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <vector>
+#include <utility>
 
 // Official AMD FSR 1 CPU constant setup (FsrEasuCon / FsrRcasCon) without modifying headers.
 #if defined(_MSC_VER)
@@ -433,7 +434,7 @@ bool UpscalerPipeline::RunRlfnInference(
     std::string workerError;
     if (m_rlfnWorker.TryTakeCompleted(
             m_rlfnRgba, completedInputWidth, completedInputHeight,
-            workerError, workerMs)) {
+            workerError, workerMs, &m_rlfnInput)) {
         if (!workerError.empty()) {
             ++m_rlfnConsecutiveFailures;
             if (m_rlfnConsecutiveFailures >= 3u) {
@@ -720,7 +721,7 @@ bool UpscalerPipeline::RunRlfnInference(
                 }
             }
 
-            if (!m_rlfnWorker.Submit(m_rlfnInput, aiWidth, aiHeight)) {
+            if (!m_rlfnWorker.Submit(std::move(m_rlfnInput), aiWidth, aiHeight)) {
                 error = "RLFN worker did not accept the newest completed asynchronous readback.";
             }
         }
