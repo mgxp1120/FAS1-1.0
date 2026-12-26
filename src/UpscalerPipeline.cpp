@@ -807,21 +807,35 @@ bool UpscalerPipeline::RenderFrame(
     timings.aiFrameProduced = false;
     timings.aiReadbackMs = 0.0;
     timings.aiUploadMs = 0.0;
-    if (!context || !captureSrv || !backBufferRtv || !m_presentVs || !m_presentPs) {
+    const auto reportRenderFailure = [&](const char* stage) {
+        static uint64_t failureCount = 0;
+        ++failureCount;
+        if (failureCount == 1u || (failureCount % 120u) == 0u) {
+            std::string message = "RenderFrame failed at ";
+            message += stage;
+            message += " (source=" + std::to_string(srcWidth) + "x" +
+                std::to_string(srcHeight) + ", viewport=" +
+                std::to_string(dstViewport.width) + "x" +
+                std::to_string(dstViewport.height) + ", failure #" +
+                std::to_string(failureCount) + ").";
+            LogError(message);
+        }
         return false;
+    };
+    if (!context || !captureSrv || !backBufferRtv || !m_presentVs || !m_presentPs) {
+        return reportRenderFailure("invalid D3D11/render input");
     }
     if (dstViewport.width <= 0 || dstViewport.height <= 0) {
-        return false;
+        return reportRenderFailure("empty destination viewport");
     }
     if (IsRlfnMode(config.mode) && !m_rlfnRuntime.IsInitialized()) {
-        LogError("RLFN mode requested without an initialized ONNX Runtime session.");
-        return false;
+        return reportRenderFailure("RLFN runtime is not initialized");
     }
 
     const uint32_t dstW = static_cast<uint32_t>(dstViewport.width);
     const uint32_t dstH = static_cast<uint32_t>(dstViewport.height);
     if (!EnsureWorkingTextures(dstW, dstH)) {
-        return false;
+        return reportRenderFailure("working texture allocation");
     }
 
     m_gpuTimer.BeginFrame(context);
@@ -887,7 +901,7 @@ bool UpscalerPipeline::RenderFrame(
 
     if (!upscaleOk) {
         m_gpuTimer.EndFrame(context, timings);
-        return false;
+        return reportRenderFailure("upscale/EASU fallback pass");
     }
 
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Rcas);
@@ -897,7 +911,7 @@ bool UpscalerPipeline::RenderFrame(
 
     if (!rcasOk) {
         m_gpuTimer.EndFrame(context, timings);
-        return false;
+        return reportRenderFailure("RCAS sharpening pass");
     }
 
     // Clear full backbuffer only when letterboxing/pillarboxing is active.
