@@ -192,6 +192,7 @@ int main(int argc, char** argv) {
     }
 
     bool selfTest = false;
+    bool allowExperimentalRlfn = false;
     std::wstring rlfnSelfTestModel;
     ars1::RlfnExecutionProvider rlfnSelfTestProvider = ars1::RlfnExecutionProvider::Cpu;
     bool listWindowsOnly = false;
@@ -206,6 +207,8 @@ int main(int argc, char** argv) {
         const char* arg = argv[i];
         if (std::strcmp(arg, "--selftest") == 0) {
             selfTest = true;
+        } else if (std::strcmp(arg, "--experimental-rlfn") == 0) {
+            allowExperimentalRlfn = true;
         } else if (std::strcmp(arg, "--rlfn-selftest") == 0 && i + 1 < argc) {
             rlfnSelfTestModel = ars1::ToWide(argv[++i]);
         } else if (std::strcmp(arg, "--rlfn-provider") == 0 && i + 1 < argc) {
@@ -323,6 +326,11 @@ int main(int argc, char** argv) {
     if (selfTest) {
         const bool passed = ars1::ShaderLibrary::RunSelfTest();
         return passed ? 0 : 1;
+    }
+
+    if (config.mode == ars1::UpscaleMode::Rlfn && !allowExperimentalRlfn) {
+        ars1::LogError("RLFN is not released for game use yet. The native diagnostic path is still being validated; use quality or performance for now.");
+        return 2;
     }
 
     const auto windows = ars1::WindowEnumerator::Enumerate();
