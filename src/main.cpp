@@ -117,7 +117,7 @@ bool FindWindowByArg(
 }
 
 std::wstring GetRlfnModelPath() {
-    std::wstring executablePath(32768, L'\\0');
+    std::wstring executablePath(32768, L'\0');
     const DWORD length = ::GetModuleFileNameW(
         nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
     if (length == 0 || length >= executablePath.size()) {
