@@ -53,6 +53,14 @@ public:
         std::vector<float>& output,
         std::string& error);
 
+    // Diagnostic DML path using caller-owned D3D12 tensor buffers.
+    bool RunD3D12Buffers(
+        const std::vector<float>& inputNchw,
+        uint32_t width,
+        uint32_t height,
+        std::vector<float>& outputNchw,
+        std::string& error);
+
 private:
 #ifdef ARS1_HAS_ONNXRUNTIME
     Ort::Env m_env;
