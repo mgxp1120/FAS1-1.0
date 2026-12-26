@@ -189,12 +189,18 @@ bool RunD3DInteropSelfTest() {
                  FormatHResult(hr));
         return false;
     }
-    context11_4->Wait(fence11.get(), 2);
+    hr = context11_4->Wait(fence11.get(), 2);
+    if (FAILED(hr)) {
+        ::CloseHandle(completionEvent);
+        LogError("D3D11/D3D12 interop selftest failed to wait from D3D11: " +
+                 FormatHResult(hr));
+        return false;
+    }
     context11->Flush();
 
     const DWORD waitResult = ::WaitForSingleObject(completionEvent, 10000);
     ::CloseHandle(completionEvent);
-    if (waitResult != WAIT_OBJECT_0) {
+    if (waitResult != WAIT_OBJECT_0 || fence11->GetCompletedValue() < 2) {
         LogError("D3D11/D3D12 interop selftest timed out waiting for the shared fence.");
         return false;
     }
