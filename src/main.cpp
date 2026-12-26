@@ -5,6 +5,7 @@
 #include "CaptureSession.h"
 #include "ShaderLibrary.h"
 #include "UpscalerPipeline.h"
+#include "RlfnRuntime.h"
 #include "CursorOverlay.h"
 #include <mmsystem.h>
 
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +40,8 @@ void PrintUsage() {
         << "ARS1 — AI Resolution 1 (Stage 2: Capture + FSR 1 / Bilinear+RCAS)\n"
         << "Usage:\n"
         << "  ARS1.exe --selftest                  Compile and verify all embedded shaders\n"
+        << "  ARS1.exe --rlfn-selftest <model.onnx> Run a native RLFN tensor smoke test\n"
+        << "  ARS1.exe --rlfn-provider cpu|dml     Select provider for --rlfn-selftest (default cpu)\n"
         << "  ARS1.exe --list-windows              List capturable windows\n"
         << "  ARS1.exe --window <index|text>       Capture window by index or title substring\n"
         << "  ARS1.exe --mode quality|performance  quality = FSR 1 (default), performance = Bilinear+RCAS\n"
@@ -171,6 +175,8 @@ int main(int argc, char** argv) {
     }
 
     bool selfTest = false;
+    std::wstring rlfnSelfTestModel;
+    ars1::RlfnExecutionProvider rlfnSelfTestProvider = ars1::RlfnExecutionProvider::Cpu;
     bool listWindowsOnly = false;
     bool hasWindowArg = false;
     std::string windowArg;
@@ -183,6 +189,18 @@ int main(int argc, char** argv) {
         const char* arg = argv[i];
         if (std::strcmp(arg, "--selftest") == 0) {
             selfTest = true;
+        } else if (std::strcmp(arg, "--rlfn-selftest") == 0 && i + 1 < argc) {
+            rlfnSelfTestModel = ars1::ToWide(argv[++i]);
+        } else if (std::strcmp(arg, "--rlfn-provider") == 0 && i + 1 < argc) {
+            const char* provider = argv[++i];
+            if (::_stricmp(provider, "cpu") == 0) {
+                rlfnSelfTestProvider = ars1::RlfnExecutionProvider::Cpu;
+            } else if (::_stricmp(provider, "dml") == 0 || ::_stricmp(provider, "directml") == 0) {
+                rlfnSelfTestProvider = ars1::RlfnExecutionProvider::DirectML;
+            } else {
+                ars1::LogError("Unknown --rlfn-provider value; use cpu or dml.");
+                return 1;
+            }
         } else if (std::strcmp(arg, "--list-windows") == 0) {
             listWindowsOnly = true;
         } else if (std::strcmp(arg, "--keep-aspect") == 0) {
@@ -236,6 +254,34 @@ int main(int argc, char** argv) {
             PrintUsage();
             return 1;
         }
+    }
+
+    if (!rlfnSelfTestModel.empty()) {
+        ars1::RlfnRuntime runtime;
+        if (!runtime.Initialize(rlfnSelfTestModel, rlfnSelfTestProvider)) {
+            return 1;
+        }
+        constexpr uint32_t testWidth = 32;
+        constexpr uint32_t testHeight = 48;
+        std::vector<float> input(static_cast<std::size_t>(testWidth) * testHeight * 3u);
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            input[i] = static_cast<float>((i * 37u) % 256u);
+        }
+        std::vector<float> output;
+        std::string error;
+        if (!runtime.Run(input.data(), testWidth, testHeight, output, error)) {
+            ars1::LogError(error);
+            return 1;
+        }
+        const std::size_t expected = static_cast<std::size_t>(testWidth) * 4u * testHeight * 4u * 3u;
+        if (output.size() != expected ||
+            !std::all_of(output.begin(), output.end(), [](float value) { return std::isfinite(value); })) {
+            ars1::LogError("RLFN native smoke test returned an invalid output tensor.");
+            return 1;
+        }
+        ars1::LogInfo(std::string("RLFN native smoke test PASS (") + runtime.GetProviderName() +
+                      ", 32x48 -> 128x192, finite float32 output).");
+        return 0;
     }
 
     if (selfTest) {
