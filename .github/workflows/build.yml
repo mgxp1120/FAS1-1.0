@@ -11,6 +11,7 @@ jobs:
   build-windows:
     needs: validate-official-rlfn
     runs-on: windows-latest
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -66,11 +67,17 @@ jobs:
       - name: Run D3D11/D3D12 shared-resource and fence selftest
         run: .\build\Release\ARS1.exe --d3dinterop-selftest
 
-      - name: Run native RLFN ONNX Runtime CPU smoke test
-        run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider cpu
+      - name: Run native RLFN x2 and x4 CPU smoke tests
+        shell: pwsh
+        run: |
+          .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_s_x2.onnx --rlfn-provider cpu
+          .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider cpu
 
-      - name: DirectML worker, 1080p frame pipeline, parity, fallback and RCAS test
-        run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider dml
+      - name: DirectML worker, pipeline, parity, fallback and RCAS tests
+        shell: pwsh
+        run: |
+          .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_s_x2.onnx --rlfn-provider dml
+          .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider dml
 
       - name: Remove CI diagnostics from distributable bundle
         shell: pwsh
@@ -113,6 +120,7 @@ jobs:
 
   validate-official-rlfn:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout FAS1
