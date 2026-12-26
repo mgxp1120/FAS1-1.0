@@ -8,22 +8,28 @@ has been demonstrated.
 
 The current capture path supplies an ID3D11ShaderResourceView from
 Windows.Graphics.Capture. UpscalerPipeline::RenderFrame runs FSR EASU or Bilinear,
-optionally runs RCAS, then presents a D3D11 texture. The RLFN branch downsamples
-the capture to approximately one quarter of the target dimensions on D3D11,
-reads back the reduced tensor input, submits it to a resident ONNX Runtime
-DirectML worker, uploads the completed x4 output, and presents it through the
-same D3D11 pipeline. The launcher exposes this path as an explicitly
-experimental mode with a confirmation prompt; it is not performance validated.
+optionally runs RCAS, then presents a D3D11 texture. The RLFN branch reads the
+model-declared spatial scale from ONNX metadata: RLFN-S x2 uses approximately
+half the target dimensions, while RLFN NTIRE x4 uses approximately one quarter.
+It downsamples on D3D11, schedules a bounded asynchronous staging readback,
+submits the reduced tensor to a resident ONNX Runtime DirectML worker, uploads
+the completed model output, and presents it through the same D3D11 pipeline.
+The launcher exposes both modes as explicitly experimental choices; neither
+has performance validation on the target RX 560.
 
 RLFN cannot be dropped into an HLSL compute-shader slot. It is a convolutional
 neural network exported as an ONNX graph and needs an inference runtime.
 
 ## Model contract
 
-The upstream ByteDance implementation defines RLFN_Prune with a 4x
-PixelShuffle output. Its official test code converts images to RGB tensors,
-multiplies the tensor by 255, runs the network, then divides the result by
-255. The FAS1 exporter therefore uses NCHW RGB float32 in the 0..255 range.
+The pinned ByteDance release supplies both RLFN_S with a 2x PixelShuffle
+output and RLFN_Prune with a 4x PixelShuffle output. FAS1 uses RLFN_S x2 as
+the preferred first test for 720p-to-1080p because the scale better matches
+that output ratio. The x4 NTIRE model remains available for comparison and
+larger scaling ratios. Both official test paths use RGB tensors multiplied by
+255; FAS1 therefore uses NCHW RGB float32 in the 0..255 range. The exporter
+stores the model scale in ONNX metadata, and the native runtime validates and
+uses that value for tensor dimensions.
 The model repository reports 0.317 million parameters and 19.70 GFLOPs for
 its published 256x256 input benchmark; that published measurement is not a
 prediction of FAS1 performance on an RX 560.
@@ -32,6 +38,21 @@ Sources:
 - https://github.com/bytedance/RLFN
 - https://raw.githubusercontent.com/bytedance/RLFN/main/model/rlfn_ntire.py
 - https://raw.githubusercontent.com/bytedance/RLFN/main/test_demo.py
+
+## First RX 560 feedback and follow-up changes
+
+The first physical test showed very low output cadence and poor visual detail.
+The x4-only 1080p route reduced the 720p capture to 480x270 before inference.
+This was a poor scale match for 720p-to-1080p, so the native runtime now also
+supports the official RLFN-S x2 checkpoint, which uses a 960x540 model input
+for a 1920x1080 output.
+
+The D3D11 readback path was also changed from an immediate copy-and-Map to a
+two-slot staging ring with D3D11 event queries. The render thread polls queries
+with DONOTFLUSH, maps only completed readbacks, prefers the newest completed
+frame, and drops older queued frames. It skips pre-downscale work while the
+inference worker is busy. This reduces avoidable CPU/GPU synchronization stalls
+but does not remove CPU tensor conversion, DirectML inference, or output upload.
 
 ## Runtime design decision
 
@@ -80,11 +101,13 @@ https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
 
 ## Important implementation constraints
 
-- **4x output size and working resolution:** a direct 1280x720 model input would
-  produce 5120x2880 and about 169 MiB of FP32 RGB output. The diagnostic path
-  instead feeds approximately one quarter of the target viewport (480x270 for
-  1080p, 320x180 for 720p), so the model output is close to the display size.
-  A 4K target still produces about 95 MiB of FP32 RGB output before activations.
+- **Model scale and working resolution:** for a 1920x1080 target, RLFN-S x2
+  receives approximately 960x540 while RLFN NTIRE x4 receives approximately
+  480x270. The x2 route retains more source detail when scaling a 720p game to
+  1080p, but it also processes more input pixels and may cost more inference
+  time. A direct 1280x720 x4 input would produce 5120x2880 and about 169 MiB
+  of FP32 RGB output; the x4 route therefore remains capped to a smaller input.
+  A 4K output still produces about 95 MiB of FP32 RGB output before activations.
   These allocations remain a memory-pressure risk on a 4 GB GPU.
 - **Tiling is likely necessary but is not automatically equivalent:** each
   RLFB contains ESA (Enhanced Spatial Attention). The official ESA block uses
