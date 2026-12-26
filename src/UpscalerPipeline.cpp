@@ -448,8 +448,10 @@ bool UpscalerPipeline::RunRlfnInference(
             if (!std::isfinite(value)) {
                 return false;
             }
-            const long rounded = std::lround(value);
-            out = static_cast<uint8_t>(std::clamp(rounded, 0L, 255L));
+            // Clamp in floating point before rounding so an extreme but
+            // finite model value cannot overflow std::lround's integer range.
+            out = static_cast<uint8_t>(
+                std::lround(std::clamp(value, 0.0f, 255.0f)));
             return true;
         };
 
