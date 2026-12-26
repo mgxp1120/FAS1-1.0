@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <mutex>
 
 namespace ars1 {
 
@@ -86,11 +87,54 @@ inline std::wstring ToWide(std::string_view utf8) {
     return result;
 }
 
+inline const std::wstring& GetLogFilePath() {
+    static const std::wstring path = [] {
+        wchar_t executablePath[32768]{};
+        const DWORD length = ::GetModuleFileNameW(
+            nullptr, executablePath, static_cast<DWORD>(std::size(executablePath)));
+        if (length == 0 || length >= std::size(executablePath)) {
+            return std::wstring(L"ARS1.log");
+        }
+
+        std::wstring result(executablePath, length);
+        const auto slash = result.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) {
+            return std::wstring(L"ARS1.log");
+        }
+        result.resize(slash + 1);
+        result += L"ARS1.log";
+        return result;
+    }();
+    return path;
+}
+
+inline void AppendLogLine(std::string_view level, std::string_view msg) {
+    static std::mutex logMutex;
+    std::lock_guard<std::mutex> lock(logMutex);
+
+    FILE* file = nullptr;
+    if (::_wfopen_s(&file, GetLogFilePath().c_str(), L"ab") != 0 || !file) {
+        return;
+    }
+
+    SYSTEMTIME now{};
+    ::GetLocalTime(&now);
+    std::fprintf(
+        file,
+        "[%04u-%02u-%02u %02u:%02u:%02u.%03u] [%.*s] %.*s\\r\\n",
+        now.wYear, now.wMonth, now.wDay,
+        now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
+        static_cast<int>(level.size()), level.data(),
+        static_cast<int>(msg.size()), msg.data());
+    std::fclose(file);
+}
+
 inline void LogInfo(std::string_view msg) {
     std::fwrite("[ARS1] ", 1, 7, stdout);
     std::fwrite(msg.data(), 1, msg.size(), stdout);
     std::fputc('\n', stdout);
     std::fflush(stdout);
+    AppendLogLine("INFO", msg);
 }
 
 inline void LogError(std::string_view msg) {
@@ -98,6 +142,7 @@ inline void LogError(std::string_view msg) {
     std::fwrite(msg.data(), 1, msg.size(), stderr);
     std::fputc('\n', stderr);
     std::fflush(stderr);
+    AppendLogLine("ERROR", msg);
 }
 
 inline std::string FormatHResult(HRESULT hr) {
