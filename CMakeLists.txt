@@ -29,6 +29,11 @@ if(ARS1_ENABLE_ONNXRUNTIME)
         PATHS "${ORT_ROOT}/runtimes/win-x64/native" NO_DEFAULT_PATH)
     set(ARS1_ORT_RUNTIME_DIR "${ORT_ROOT}/runtimes/win-x64/native")
     set(ARS1_DML_RUNTIME "${DML_ROOT}/bin/x64-win/DirectML.dll")
+    message(STATUS "RLFN ORT include: ${ARS1_ORT_INCLUDE_DIR}")
+    message(STATUS "RLFN ORT DML include: ${ARS1_ORT_DML_INCLUDE_DIR}")
+    message(STATUS "RLFN DirectML include: ${ARS1_DML_INCLUDE_DIR}")
+    message(STATUS "RLFN DirectML import library: ${ARS1_DML_LIBRARY}")
+    message(STATUS "RLFN ONNX Runtime import library: ${ARS1_ORT_LIBRARY}")
     if(NOT ARS1_ORT_INCLUDE_DIR OR NOT ARS1_ORT_DML_INCLUDE_DIR OR
        NOT ARS1_DML_INCLUDE_DIR OR NOT ARS1_DML_LIBRARY OR NOT ARS1_ORT_LIBRARY OR
        NOT EXISTS "${ARS1_ORT_RUNTIME_DIR}/onnxruntime.dll" OR
