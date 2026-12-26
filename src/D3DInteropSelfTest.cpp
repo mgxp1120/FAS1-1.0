@@ -55,9 +55,12 @@ bool RunD3DInteropSelfTest() {
     textureDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     textureDesc.SampleDesc.Count = 1;
     textureDesc.Usage = D3D11_USAGE_DEFAULT;
+    // This selftest only renders in D3D11 and reads/copies in D3D12.
+    // Keep the shared texture to the portable SRV/RTV bind combination;
+    // UAV binding is not required here and can make shared-resource
+    // creation fail on otherwise valid WDDM adapters.
     textureDesc.BindFlags =
         D3D11_BIND_SHADER_RESOURCE |
-        D3D11_BIND_UNORDERED_ACCESS |
         D3D11_BIND_RENDER_TARGET;
     // Use the NT shared handle plus the shared D3D11/D3D12 fence below.
     // A keyed mutex is not used by the D3D12 side and must not be combined
