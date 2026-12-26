@@ -23,12 +23,14 @@ if(ARS1_ENABLE_ONNXRUNTIME)
         PATH_SUFFIXES onnxruntime/core/providers/dml NO_DEFAULT_PATH)
     find_path(ARS1_DML_INCLUDE_DIR DirectML.h
         PATHS "${DML_ROOT}/include" NO_DEFAULT_PATH)
+    find_library(ARS1_DML_LIBRARY DirectML
+        PATHS "${DML_ROOT}/lib/x64" "${DML_ROOT}/lib/x64-win" NO_DEFAULT_PATH)
     find_library(ARS1_ORT_LIBRARY onnxruntime
         PATHS "${ORT_ROOT}/runtimes/win-x64/native" NO_DEFAULT_PATH)
     set(ARS1_ORT_RUNTIME_DIR "${ORT_ROOT}/runtimes/win-x64/native")
     set(ARS1_DML_RUNTIME "${DML_ROOT}/bin/x64-win/DirectML.dll")
     if(NOT ARS1_ORT_INCLUDE_DIR OR NOT ARS1_ORT_DML_INCLUDE_DIR OR
-       NOT ARS1_DML_INCLUDE_DIR OR NOT ARS1_ORT_LIBRARY OR
+       NOT ARS1_DML_INCLUDE_DIR OR NOT ARS1_DML_LIBRARY OR NOT ARS1_ORT_LIBRARY OR
        NOT EXISTS "${ARS1_ORT_RUNTIME_DIR}/onnxruntime.dll" OR
        NOT EXISTS "${ARS1_DML_RUNTIME}")
         message(FATAL_ERROR "Could not locate ONNX Runtime / DirectML headers, libraries, or runtime DLLs. Check ORT_ROOT and DML_ROOT.")
@@ -208,7 +210,7 @@ if(ARS1_ENABLE_ONNXRUNTIME)
         "${ARS1_ORT_INCLUDE_DIR}"
         "${ARS1_ORT_DML_INCLUDE_DIR}"
         "${ARS1_DML_INCLUDE_DIR}")
-    target_link_libraries(ARS1 PRIVATE "${ARS1_ORT_LIBRARY}")
+    target_link_libraries(ARS1 PRIVATE "${ARS1_ORT_LIBRARY}" "${ARS1_DML_LIBRARY}")
     foreach(ort_dll IN LISTS ARS1_ORT_RUNTIME_DLLS)
         add_custom_command(TARGET ARS1 POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
