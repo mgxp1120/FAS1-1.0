@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <mutex>
+#include <iterator>
 
 namespace ars1 {
 
@@ -121,7 +122,7 @@ inline void AppendLogLine(std::string_view level, std::string_view msg) {
     ::GetLocalTime(&now);
     std::fprintf(
         file,
-        "[%04u-%02u-%02u %02u:%02u:%02u.%03u] [%.*s] %.*s\\r\\n",
+        "[%04u-%02u-%02u %02u:%02u:%02u.%03u] [%.*s] %.*s\r\n",
         now.wYear, now.wMonth, now.wDay,
         now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
         static_cast<int>(level.size()), level.data(),
