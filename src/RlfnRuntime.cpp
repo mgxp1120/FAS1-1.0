@@ -275,6 +275,132 @@ bool RlfnRuntime::Run(
 
 
 
+
+bool RlfnRuntime::RunD3D12Resources(
+    ID3D12Resource* inputResource,
+    ID3D12Resource* outputResource,
+    uint32_t width,
+    uint32_t height,
+    std::string& error) {
+    error.clear();
+#ifndef ARS1_HAS_ONNXRUNTIME
+    (void)inputResource;
+    (void)outputResource;
+    (void)width;
+    (void)height;
+    error = "FAS1 was built without ONNX Runtime support.";
+    return false;
+#else
+    if (!IsInitialized() || m_provider != RlfnExecutionProvider::DirectML ||
+        !m_dmlApi || !m_d3d12Device || !m_d3d12Queue ||
+        !inputResource || !outputResource) {
+        error = "Direct D3D12 inference requires an initialized DirectML runtime and two resources.";
+        return false;
+    }
+    if (width == 0 || height == 0 ||
+        static_cast<uint64_t>(width) * height > 1024ull * 1024ull) {
+        error = "D3D12 tensor dimensions are invalid or exceed the 1 MP guard.";
+        return false;
+    }
+
+    const uint64_t inputCount = static_cast<uint64_t>(width) * height * 3ull;
+    const uint64_t outputWidth = static_cast<uint64_t>(width) * 4ull;
+    const uint64_t outputHeight = static_cast<uint64_t>(height) * 4ull;
+    const uint64_t outputCount = outputWidth * outputHeight * 3ull;
+    if (inputCount > std::numeric_limits<std::size_t>::max() / sizeof(float) ||
+        outputCount > std::numeric_limits<std::size_t>::max() / sizeof(float)) {
+        error = "D3D12 tensor byte count overflow.";
+        return false;
+    }
+
+    const uint64_t inputBytes = inputCount * sizeof(float);
+    const uint64_t outputBytes = outputCount * sizeof(float);
+    const D3D12_RESOURCE_DESC inputDesc = inputResource->GetDesc();
+    const D3D12_RESOURCE_DESC outputDesc = outputResource->GetDesc();
+    if (inputDesc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
+        outputDesc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
+        inputDesc.Width < inputBytes || outputDesc.Width < outputBytes ||
+        (inputDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0 ||
+        (outputDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0) {
+        error = "D3D12 tensor resources must be sufficiently large UAV-capable buffers.";
+        return false;
+    }
+
+    winrt::com_ptr<ID3D12Device> inputOwner;
+    HRESULT hr = inputResource->GetDevice(IID_PPV_ARGS(inputOwner.put()));
+    if (FAILED(hr) || inputOwner.get() != m_d3d12Device.get()) {
+        error = "D3D12 input tensor was not created on the runtime's DirectML device.";
+        return false;
+    }
+    winrt::com_ptr<ID3D12Device> outputOwner;
+    hr = outputResource->GetDevice(IID_PPV_ARGS(outputOwner.put()));
+    if (FAILED(hr) || outputOwner.get() != m_d3d12Device.get()) {
+        error = "D3D12 output tensor was not created on the runtime's DirectML device.";
+        return false;
+    }
+
+    const auto* dmlApi = static_cast<const OrtDmlApi*>(m_dmlApi);
+    auto freeDmlAllocation = [dmlApi](void* allocation) {
+        if (allocation) {
+            OrtStatus* status = dmlApi->FreeGPUAllocation(allocation);
+            if (status) {
+                Ort::GetApi().ReleaseStatus(status);
+            }
+        }
+    };
+
+    void* inputDmlRaw = nullptr;
+    try {
+        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+            inputResource, &inputDmlRaw));
+    } catch (const Ort::Exception& ex) {
+        error = std::string("Could not wrap D3D12 input tensor for DirectML: ") + ex.what();
+        return false;
+    }
+    std::unique_ptr<void, decltype(freeDmlAllocation)> inputDml(
+        inputDmlRaw, freeDmlAllocation);
+
+    void* outputDmlRaw = nullptr;
+    try {
+        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+            outputResource, &outputDmlRaw));
+    } catch (const Ort::Exception& ex) {
+        error = std::string("Could not wrap D3D12 output tensor for DirectML: ") + ex.what();
+        return false;
+    }
+    std::unique_ptr<void, decltype(freeDmlAllocation)> outputDml(
+        outputDmlRaw, freeDmlAllocation);
+
+    const std::array<int64_t, 4> inputShape{
+        1, 3, static_cast<int64_t>(height), static_cast<int64_t>(width) };
+    const std::array<int64_t, 4> outputShape{
+        1, 3, static_cast<int64_t>(outputHeight), static_cast<int64_t>(outputWidth) };
+    Ort::MemoryInfo dmlMemoryInfo(
+        "DML", OrtAllocatorType::OrtDeviceAllocator, 0, OrtMemTypeDefault);
+
+    try {
+        Ort::Value inputTensor = Ort::Value::CreateTensor(
+            dmlMemoryInfo, inputDml.get(), static_cast<std::size_t>(inputBytes),
+            inputShape.data(), inputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+        Ort::Value outputTensor = Ort::Value::CreateTensor(
+            dmlMemoryInfo, outputDml.get(), static_cast<std::size_t>(outputBytes),
+            outputShape.data(), outputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+
+        const char* inputNames[] = { m_inputName.c_str() };
+        const char* outputNames[] = { m_outputName.c_str() };
+        m_session->Run(
+            Ort::RunOptions{ nullptr },
+            inputNames, &inputTensor, 1,
+            outputNames, &outputTensor, 1);
+    } catch (const Ort::Exception& ex) {
+        error = std::string("DML external-resource inference failed: ") + ex.what();
+        return false;
+    }
+
+    return true;
+#endif
+}
+
 bool RlfnRuntime::RunD3D12Buffers(
     const std::vector<float>& inputNchw,
     uint32_t width,
@@ -316,8 +442,6 @@ bool RlfnRuntime::RunD3D12Buffers(
         static_cast<std::size_t>(inputCount64) * sizeof(float);
     const std::size_t outputBytes =
         static_cast<std::size_t>(outputCount64) * sizeof(float);
-    const auto* dmlApi = static_cast<const OrtDmlApi*>(m_dmlApi);
-
     auto createBuffer = [&](D3D12_HEAP_TYPE heapType,
                             uint64_t byteWidth,
                             D3D12_RESOURCE_FLAGS flags,
@@ -479,60 +603,7 @@ bool RlfnRuntime::RunD3D12Buffers(
         return false;
     }
 
-    auto freeDmlAllocation = [dmlApi](void* allocation) {
-        if (allocation) {
-            OrtStatus* status = dmlApi->FreeGPUAllocation(allocation);
-            if (status) {
-                Ort::GetApi().ReleaseStatus(status);
-            }
-        }
-    };
-
-    void* inputDmlRaw = nullptr;
-    try {
-        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
-            inputGpu.get(), &inputDmlRaw));
-    } catch (const Ort::Exception& ex) {
-        error = std::string("Could not wrap D3D12 input tensor for DirectML: ") + ex.what();
-        return false;
-    }
-    std::unique_ptr<void, decltype(freeDmlAllocation)> inputDml(
-        inputDmlRaw, freeDmlAllocation);
-
-    void* outputDmlRaw = nullptr;
-    try {
-        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
-            outputGpu.get(), &outputDmlRaw));
-    } catch (const Ort::Exception& ex) {
-        error = std::string("Could not wrap D3D12 output tensor for DirectML: ") + ex.what();
-        return false;
-    }
-    std::unique_ptr<void, decltype(freeDmlAllocation)> outputDml(
-        outputDmlRaw, freeDmlAllocation);
-
-    const std::array<int64_t, 4> inputShape{
-        1, 3, static_cast<int64_t>(height), static_cast<int64_t>(width) };
-    const std::array<int64_t, 4> outputShape{
-        1, 3, static_cast<int64_t>(outputHeight64), static_cast<int64_t>(outputWidth64) };
-    Ort::MemoryInfo dmlMemoryInfo(
-        "DML", OrtAllocatorType::OrtDeviceAllocator, 0, OrtMemTypeDefault);
-
-    try {
-        Ort::Value inputTensor = Ort::Value::CreateTensor(
-            dmlMemoryInfo, inputDml.get(), inputBytes,
-            inputShape.data(), inputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
-        Ort::Value outputTensor = Ort::Value::CreateTensor(
-            dmlMemoryInfo, outputDml.get(), outputBytes,
-            outputShape.data(), outputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
-
-        const char* inputNames[] = { m_inputName.c_str() };
-        const char* outputNames[] = { m_outputName.c_str() };
-        m_session->Run(
-            Ort::RunOptions{ nullptr },
-            inputNames, &inputTensor, 1,
-            outputNames, &outputTensor, 1);
-    } catch (const Ort::Exception& ex) {
-        error = std::string("DML external-buffer inference failed: ") + ex.what();
+    if (!RunD3D12Resources(inputGpu.get(), outputGpu.get(), width, height, error)) {
         return false;
     }
 
