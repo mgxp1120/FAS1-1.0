@@ -7,6 +7,8 @@
 #include <new>
 #include <system_error>
 #include <limits>
+#include <memory>
+#include <cstring>
 #include <sstream>
 #include <stdexcept>
 
@@ -33,6 +35,7 @@ void RlfnRuntime::Shutdown() {
     m_dmlDevice = nullptr;
     m_d3d12Queue = nullptr;
     m_d3d12Device = nullptr;
+    m_dmlApi = nullptr;
     if (m_dmlModule) {
         ::FreeLibrary(m_dmlModule);
         m_dmlModule = nullptr;
@@ -269,6 +272,307 @@ bool RlfnRuntime::Run(
 #endif
 }
 
+
+
+bool RlfnRuntime::RunD3D12Buffers(
+    const std::vector<float>& inputNchw,
+    uint32_t width,
+    uint32_t height,
+    std::vector<float>& outputNchw,
+    std::string& error) {
+    error.clear();
+    outputNchw.clear();
+#ifndef ARS1_HAS_ONNXRUNTIME
+    (void)inputNchw;
+    (void)width;
+    (void)height;
+    error = "FAS1 was built without ONNX Runtime support.";
+    return false;
+#else
+    if (!IsInitialized() || m_provider != RlfnExecutionProvider::DirectML ||
+        !m_dmlApi || !m_d3d12Device || !m_d3d12Queue) {
+        error = "D3D12 tensor binding requires an initialized DirectML runtime.";
+        return false;
+    }
+    if (width == 0 || height == 0 ||
+        static_cast<uint64_t>(width) * height > 1024ull * 1024ull) {
+        error = "D3D12 tensor input dimensions are invalid or exceed the 1 MP guard.";
+        return false;
+    }
+
+    const uint64_t inputCount64 = static_cast<uint64_t>(width) * height * 3ull;
+    const uint64_t outputWidth64 = static_cast<uint64_t>(width) * 4ull;
+    const uint64_t outputHeight64 = static_cast<uint64_t>(height) * 4ull;
+    const uint64_t outputCount64 = outputWidth64 * outputHeight64 * 3ull;
+    if (inputCount64 > std::numeric_limits<std::size_t>::max() / sizeof(float) ||
+        outputCount64 > std::numeric_limits<std::size_t>::max() / sizeof(float) ||
+        inputNchw.size() != static_cast<std::size_t>(inputCount64)) {
+        error = "D3D12 tensor input/output byte count overflow or input shape mismatch.";
+        return false;
+    }
+
+    const std::size_t inputBytes =
+        static_cast<std::size_t>(inputCount64) * sizeof(float);
+    const std::size_t outputBytes =
+        static_cast<std::size_t>(outputCount64) * sizeof(float);
+    const auto* dmlApi = static_cast<const OrtDmlApi*>(m_dmlApi);
+
+    auto createBuffer = [&](D3D12_HEAP_TYPE heapType,
+                            uint64_t byteWidth,
+                            D3D12_RESOURCE_FLAGS flags,
+                            D3D12_RESOURCE_STATES initialState,
+                            winrt::com_ptr<ID3D12Resource>& resource) -> HRESULT {
+        D3D12_HEAP_PROPERTIES heapProperties{};
+        heapProperties.Type = heapType;
+        heapProperties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+        heapProperties.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+        heapProperties.CreationNodeMask = 1;
+        heapProperties.VisibleNodeMask = 1;
+
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Alignment = 0;
+        desc.Width = byteWidth;
+        desc.Height = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_UNKNOWN;
+        desc.SampleDesc.Count = 1;
+        desc.SampleDesc.Quality = 0;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        desc.Flags = flags;
+
+        return m_d3d12Device->CreateCommittedResource(
+            &heapProperties,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            initialState,
+            nullptr,
+            IID_PPV_ARGS(resource.put()));
+    };
+
+    auto createCommandList = [&](winrt::com_ptr<ID3D12CommandAllocator>& allocator,
+                                 winrt::com_ptr<ID3D12GraphicsCommandList>& list) -> HRESULT {
+        HRESULT hr = m_d3d12Device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(allocator.put()));
+        if (FAILED(hr)) {
+            return hr;
+        }
+        return m_d3d12Device->CreateCommandList(
+            0,
+            D3D12_COMMAND_LIST_TYPE_COMPUTE,
+            allocator.get(),
+            nullptr,
+            IID_PPV_ARGS(list.put()));
+    };
+
+    auto execute = [&](ID3D12GraphicsCommandList* list) -> HRESULT {
+        HRESULT hr = list->Close();
+        if (FAILED(hr)) {
+            return hr;
+        }
+        ID3D12CommandList* lists[] = { list };
+        m_d3d12Queue->ExecuteCommandLists(1, lists);
+        return S_OK;
+    };
+
+    auto waitForQueue = [&]() -> HRESULT {
+        winrt::com_ptr<ID3D12Fence> fence;
+        HRESULT hr = m_d3d12Device->CreateFence(
+            0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put()));
+        if (FAILED(hr)) {
+            return hr;
+        }
+        HANDLE eventHandle = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!eventHandle) {
+            return HRESULT_FROM_WIN32(::GetLastError());
+        }
+        const UINT64 fenceValue = 1;
+        hr = m_d3d12Queue->Signal(fence.get(), fenceValue);
+        if (SUCCEEDED(hr)) {
+            hr = fence->SetEventOnCompletion(fenceValue, eventHandle);
+        }
+        if (SUCCEEDED(hr)) {
+            const DWORD waitResult = ::WaitForSingleObject(eventHandle, 30000);
+            if (waitResult != WAIT_OBJECT_0) {
+                hr = waitResult == WAIT_TIMEOUT
+                    ? HRESULT_FROM_WIN32(ERROR_TIMEOUT)
+                    : HRESULT_FROM_WIN32(::GetLastError());
+            }
+        }
+        ::CloseHandle(eventHandle);
+        return hr;
+    };
+
+    winrt::com_ptr<ID3D12Resource> inputUpload;
+    winrt::com_ptr<ID3D12Resource> inputGpu;
+    winrt::com_ptr<ID3D12Resource> outputGpu;
+    winrt::com_ptr<ID3D12Resource> outputReadback;
+    HRESULT hr = createBuffer(
+        D3D12_HEAP_TYPE_UPLOAD, inputBytes, D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_GENERIC_READ, inputUpload);
+    if (FAILED(hr)) {
+        error = "Could not create D3D12 input upload buffer: " + FormatHResult(hr);
+        return false;
+    }
+    hr = createBuffer(
+        D3D12_HEAP_TYPE_DEFAULT, inputBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        D3D12_RESOURCE_STATE_COMMON, inputGpu);
+    if (FAILED(hr)) {
+        error = "Could not create D3D12 input tensor buffer: " + FormatHResult(hr);
+        return false;
+    }
+    hr = createBuffer(
+        D3D12_HEAP_TYPE_DEFAULT, outputBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        D3D12_RESOURCE_STATE_COMMON, outputGpu);
+    if (FAILED(hr)) {
+        error = "Could not create D3D12 output tensor buffer: " + FormatHResult(hr);
+        return false;
+    }
+    hr = createBuffer(
+        D3D12_HEAP_TYPE_READBACK, outputBytes, D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_COPY_DEST, outputReadback);
+    if (FAILED(hr)) {
+        error = "Could not create D3D12 output readback buffer: " + FormatHResult(hr);
+        return false;
+    }
+
+    void* uploadData = nullptr;
+    D3D12_RANGE noRead{ 0, 0 };
+    hr = inputUpload->Map(0, &noRead, &uploadData);
+    if (FAILED(hr) || !uploadData) {
+        error = "Could not map D3D12 input upload buffer: " + FormatHResult(hr);
+        return false;
+    }
+    std::memcpy(uploadData, inputNchw.data(), inputBytes);
+    D3D12_RANGE writtenRange{ 0, inputBytes };
+    inputUpload->Unmap(0, &writtenRange);
+
+    winrt::com_ptr<ID3D12CommandAllocator> uploadAllocator;
+    winrt::com_ptr<ID3D12GraphicsCommandList> uploadList;
+    hr = createCommandList(uploadAllocator, uploadList);
+    if (FAILED(hr)) {
+        error = "Could not create D3D12 upload command list: " + FormatHResult(hr);
+        return false;
+    }
+
+    D3D12_RESOURCE_BARRIER inputToCopy{};
+    inputToCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    inputToCopy.Transition.pResource = inputGpu.get();
+    inputToCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    inputToCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    inputToCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    uploadList->ResourceBarrier(1, &inputToCopy);
+    uploadList->CopyBufferRegion(inputGpu.get(), 0, inputUpload.get(), 0, inputBytes);
+
+    D3D12_RESOURCE_BARRIER inputToCommon{};
+    inputToCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    inputToCommon.Transition.pResource = inputGpu.get();
+    inputToCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    inputToCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+    inputToCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    uploadList->ResourceBarrier(1, &inputToCommon);
+    hr = execute(uploadList.get());
+    if (FAILED(hr)) {
+        error = "Could not submit D3D12 input upload: " + FormatHResult(hr);
+        return false;
+    }
+
+    void* inputDmlRaw = nullptr;
+    void* outputDmlRaw = nullptr;
+    Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+        inputGpu.get(), &inputDmlRaw));
+    Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+        outputGpu.get(), &outputDmlRaw));
+
+    auto freeDmlAllocation = [dmlApi](void* allocation) {
+        if (allocation) {
+            OrtStatus* status = dmlApi->FreeGPUAllocation(allocation);
+            if (status) {
+                Ort::GetApi().ReleaseStatus(status);
+            }
+        }
+    };
+    std::unique_ptr<void, decltype(freeDmlAllocation)> inputDml(
+        inputDmlRaw, freeDmlAllocation);
+    std::unique_ptr<void, decltype(freeDmlAllocation)> outputDml(
+        outputDmlRaw, freeDmlAllocation);
+
+    const std::array<int64_t, 4> inputShape{
+        1, 3, static_cast<int64_t>(height), static_cast<int64_t>(width) };
+    const std::array<int64_t, 4> outputShape{
+        1, 3, static_cast<int64_t>(outputHeight64), static_cast<int64_t>(outputWidth64) };
+    Ort::MemoryInfo dmlMemoryInfo(
+        "DML", OrtAllocatorType::OrtDeviceAllocator, 0, OrtMemTypeDefault);
+
+    try {
+        Ort::Value inputTensor = Ort::Value::CreateTensor(
+            dmlMemoryInfo, inputDml.get(), inputBytes,
+            inputShape.data(), inputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+        Ort::Value outputTensor = Ort::Value::CreateTensor(
+            dmlMemoryInfo, outputDml.get(), outputBytes,
+            outputShape.data(), outputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+
+        const char* inputNames[] = { m_inputName.c_str() };
+        const char* outputNames[] = { m_outputName.c_str() };
+        m_session->Run(
+            Ort::RunOptions{ nullptr },
+            inputNames, &inputTensor, 1,
+            outputNames, &outputTensor, 1);
+    } catch (const Ort::Exception& ex) {
+        error = std::string("DML external-buffer inference failed: ") + ex.what();
+        return false;
+    }
+
+    winrt::com_ptr<ID3D12CommandAllocator> readbackAllocator;
+    winrt::com_ptr<ID3D12GraphicsCommandList> readbackList;
+    hr = createCommandList(readbackAllocator, readbackList);
+    if (FAILED(hr)) {
+        error = "Could not create D3D12 readback command list: " + FormatHResult(hr);
+        return false;
+    }
+
+    D3D12_RESOURCE_BARRIER outputToCopy{};
+    outputToCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    outputToCopy.Transition.pResource = outputGpu.get();
+    outputToCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    outputToCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    outputToCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    readbackList->ResourceBarrier(1, &outputToCopy);
+    readbackList->CopyBufferRegion(
+        outputReadback.get(), 0, outputGpu.get(), 0, outputBytes);
+    hr = execute(readbackList.get());
+    if (FAILED(hr)) {
+        error = "Could not submit D3D12 output readback: " + FormatHResult(hr);
+        return false;
+    }
+    hr = waitForQueue();
+    if (FAILED(hr)) {
+        error = "D3D12 output readback fence wait failed: " + FormatHResult(hr);
+        return false;
+    }
+
+    void* readbackData = nullptr;
+    D3D12_RANGE readRange{ 0, outputBytes };
+    hr = outputReadback->Map(0, &readRange, &readbackData);
+    if (FAILED(hr) || !readbackData) {
+        error = "Could not map D3D12 output readback buffer: " + FormatHResult(hr);
+        return false;
+    }
+    outputNchw.resize(static_cast<std::size_t>(outputCount64));
+    std::memcpy(outputNchw.data(), readbackData, outputBytes);
+    D3D12_RANGE noWrites{ 0, 0 };
+    outputReadback->Unmap(0, &noWrites);
+
+    if (!std::all_of(outputNchw.begin(), outputNchw.end(),
+        [](float value) { return std::isfinite(value); })) {
+        outputNchw.clear();
+        error = "DML external-buffer inference returned non-finite output values.";
+        return false;
+    }
+    return true;
+#endif
+}
 
 RlfnWorker::~RlfnWorker() {
     Stop();
