@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <new>
+#include <system_error>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
