@@ -1089,6 +1089,7 @@ int main(int argc, char** argv) {
     auto fpsWindowStart = std::chrono::steady_clock::now();
     uint64_t framesInWindow = 0;
     uint64_t captureFramesInWindow = 0;
+    uint64_t aiFramesInWindow = 0;
     ars1::FrameTimings timings{};
     ID3D11ShaderResourceView* lastSrv = nullptr;
     uint32_t lastW = 0, lastH = 0;
@@ -1161,6 +1162,9 @@ int main(int argc, char** argv) {
                 if (pipeline.RenderFrame(d3d.GetContext(), lastSrv, lastW, lastH,
                         d3d.GetBackBufferRtv(), d3d.GetSwapChainWidth(), d3d.GetSwapChainHeight(),
                         dstVp, config, timings)) {
+                    if (timings.aiFrameProduced) {
+                        ++aiFramesInWindow;
+                    }
                     cursor.Draw(d3d.GetContext(), d3d.GetBackBufferRtv(), d3d.GetLinearClampSampler(), dstVp);
                     const HRESULT hr = d3d.Present(config.useVSync);
                     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
@@ -1179,21 +1183,23 @@ int main(int argc, char** argv) {
             const char* upscaleLabel = config.mode == ars1::UpscaleMode::Quality ? "EASU" :
                 ars1::IsRlfnMode(config.mode) ? "RLFN" : "Bilinear";
             const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
-            char statsBuf[192]{};
+            const double aiFps = static_cast<double>(aiFramesInWindow) / elapsedSec;
+            char statsBuf[256]{};
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "Present FPS: %.1f | Capture FPS: %.1f | %s: %.2f ms | AI wall: %.2f ms | RCAS: %.2f ms | GPU: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %.0f ms | %s worker: %.1f ms | GPU: %.2f ms",
                 timings.outputFps,
                 captureFps,
+                aiFps,
+                timings.aiOutputAgeMs,
                 upscaleLabel,
-                timings.easuMs,
                 timings.aiMs,
-                timings.rcasMs,
                 timings.totalGpuMs);
             ars1::LogInfo(statsBuf);
             framesInWindow = 0;
             captureFramesInWindow = 0;
+            aiFramesInWindow = 0;
             fpsWindowStart = now;
         }
     }
