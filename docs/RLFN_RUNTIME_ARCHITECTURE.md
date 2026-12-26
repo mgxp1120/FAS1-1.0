@@ -98,15 +98,17 @@ https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
 
 The current diagnostic implementation first downsamples the capture on the
 D3D11 GPU to approximately one quarter of the target viewport dimensions, then
-uses D3D11 readback -> CPU NCHW tensor -> ONNX Runtime DirectML -> CPU output
-tensor -> RGBA conversion -> D3D11 upload. For a 1080p target, RLFN receives
-about 480x270 and returns 1920x1080. This lowers inference work and memory, but
-also discards some captured source detail before reconstruction. The path still
-introduces synchronous readback, upload, conversion, and synchronization on
-every frame. Model input is capped at 1 megapixel.
+uses D3D11 readback -> CPU NCHW tensor -> a bounded single-flight ONNX Runtime
+DirectML worker -> CPU output tensor -> RGBA conversion -> D3D11 upload. For a
+1080p target, RLFN receives about 480x270 and returns 1920x1080. This lowers
+inference work and memory, but also discards some captured source detail before
+reconstruction. Inference runs off the render thread and new frames are dropped
+while it is busy; readback and upload still synchronize through system memory.
+Model input is capped at 1 megapixel.
 The command-line engine requires an explicit `--experimental-rlfn` flag and the
 launcher refuses to start this path. It must not be treated as a playable or
-performance-validated upscaler.
+performance-validated upscaler. The worker keeps at most one inference in flight
+and drops captures rather than accumulating a latency queue.
 
 ## Acceptance gates before exposing RLFN in the launcher
 
