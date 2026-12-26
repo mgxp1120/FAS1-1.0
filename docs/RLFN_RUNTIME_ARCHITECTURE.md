@@ -236,20 +236,27 @@ of the complete frame's CPU or presentation latency.
 
 ### Runtime profiling added after the first RX 560 test
 
-The native executable now supports a model-only DirectML resolution sweep:
+The native executable supports a model-only DirectML resolution sweep for
+both official models:
 
 ```powershell
+.\ARS1.exe --rlfn-benchmark .\models\rlfn_s_x2.onnx --rlfn-provider dml
 .\ARS1.exe --rlfn-benchmark .\models\rlfn_ntire_x4.onnx --rlfn-provider dml
 ```
 
-It measures warm DirectML inference at 160x90, 240x135, 320x180 and
-480x270, using the median of three runs after one warm-up. It reports the x4
-output size and inference-only throughput. This is deliberately not presented
-as end-to-end game FPS: it excludes capture, GPU readback, tensor conversion,
-output upload, RCAS and presentation. The live path also logs the actual
-capture/frame/model/viewport dimensions and the first completed inference time
-to ARS1.log. These measurements are intended to guide the next model and
-pipeline decision on the real target GPU instead of guessing at an input size.
+The x2 sweep tests 240x135, 320x180, 480x270 and 960x540 inputs. The x4
+sweep tests 160x90, 240x135, 320x180 and 480x270 inputs. Each size gets one
+warm-up and three measured runs; the median and model-only inference
+throughput are reported. These figures exclude capture, GPU readback, tensor
+conversion, output upload, RCAS and presentation, so they are not end-to-end
+game FPS.
+
+For a live run, start `FAS1.exe`, select a windowed or borderless game, choose
+RLFN-S x2 or RLFN x4 and start the engine. Check `ARS1.log` beside the
+executables. Confirm the logged GPU adapter is the intended AMD device, then
+compare Present FPS, Capture FPS, AI FPS, AI output age, worker average,
+readback average and upload-call average. Present FPS is not AI throughput.
+The target-GPU results must be recorded separately from Windows CI results.
 
 ### Windows CI evidence
 
