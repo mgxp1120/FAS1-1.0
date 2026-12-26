@@ -930,7 +930,8 @@ int main(int argc, char** argv) {
             for (std::size_t i = 0; i < input.size(); ++i) {
                 input[i] = static_cast<float>((i * 37u) % 256u);
             }
-            if (!worker.Submit(input, testWidth, testHeight)) {
+            std::vector<float> submission = input;
+            if (!worker.Submit(std::move(submission), testWidth, testHeight)) {
                 ars1::LogError("RLFN worker refused a frame while idle.");
                 worker.Stop();
                 return 1;
@@ -945,11 +946,13 @@ int main(int argc, char** argv) {
             uint32_t completedWidth = 0, completedHeight = 0;
             std::string error;
             double elapsedMs = 0.0;
+            std::vector<float> recycledInput;
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(3);
             bool completed = false;
             while (std::chrono::steady_clock::now() < deadline) {
                 if (worker.TryTakeCompleted(
-                        outputRgba, completedWidth, completedHeight, error, elapsedMs)) {
+                        outputRgba, completedWidth, completedHeight, error, elapsedMs,
+                        &recycledInput)) {
                     completed = true;
                     break;
                 }
@@ -970,7 +973,8 @@ int main(int argc, char** argv) {
                 alphaValid = outputRgba[i] == 255u;
             }
             if (completedWidth != testWidth || completedHeight != testHeight ||
-                outputRgba.size() != expectedRgbaBytes || !alphaValid) {
+                outputRgba.size() != expectedRgbaBytes || !alphaValid ||
+                recycledInput != input) {
                 ars1::LogError("RLFN worker returned an invalid RGBA8 model-scale output.");
                 worker.Stop();
                 return 1;
