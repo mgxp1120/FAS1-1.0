@@ -470,9 +470,11 @@ bool UpscalerPipeline::RunRlfnInference(
                 m_rlfnAdaptiveInputScalePermille = 500u;
             }
             if (m_rlfnAdaptiveInputScalePermille != previousScale) {
+                const std::string scalePercent =
+                    std::to_string(m_rlfnAdaptiveInputScalePermille / 10u) + "." +
+                    std::to_string(m_rlfnAdaptiveInputScalePermille % 10u) + "%";
                 LogInfo("RLFN adaptive input resolution reduced to " +
-                    std::to_string(m_rlfnAdaptiveInputScalePermille) +
-                    "% after a stale " + std::to_string(sourceFrameAgeMs) +
+                    scalePercent + " after a stale " + std::to_string(sourceFrameAgeMs) +
                     " ms inference result; the old frame was discarded.");
             } else if (m_rlfnStaleResultsDropped == 1u ||
                        (m_rlfnStaleResultsDropped % 30u) == 0u) {
