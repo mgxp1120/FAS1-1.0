@@ -9,11 +9,11 @@
 #include <vector>
 #include <winrt/base.h>
 #include <d3d11.h>
+#include <d3d12.h>
 #include <windows.h>
 
 #ifdef ARS1_HAS_ONNXRUNTIME
 #include <onnxruntime_cxx_api.h>
-#include <d3d12.h>
 #include <DirectML.h>
 #endif
 
