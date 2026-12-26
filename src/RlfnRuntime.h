@@ -111,11 +111,11 @@ public:
 
     // Returns true only when a new inference result (or error) is ready.
     bool TryTakeCompleted(
-        std::vector<float>& output,
+        std::vector<uint8_t>& outputRgba,
         uint32_t& inputWidth,
         uint32_t& inputHeight,
         std::string& error,
-        double& inferenceMs);
+        double& workerMs);
 
 private:
     void ThreadMain();
@@ -131,7 +131,10 @@ private:
     uint32_t m_inputWidth = 0;
     uint32_t m_inputHeight = 0;
     std::vector<float> m_input;
+    // ONNX produces NCHW float32. The worker converts it to interleaved RGBA8
+    // before publishing so the render thread never performs a full-frame CPU loop.
     std::vector<float> m_completedOutput;
+    std::vector<uint8_t> m_completedRgba;
     std::string m_completedError;
     double m_completedMs = 0.0;
 };
