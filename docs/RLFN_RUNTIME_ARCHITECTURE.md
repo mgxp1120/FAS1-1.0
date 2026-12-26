@@ -120,3 +120,14 @@ for game upscaling.
 
 The feature must not be advertised as 60 FPS until end-to-end tests on the
 target hardware demonstrate it.
+
+
+## Runtime provider constraints
+
+The current FAS1 renderer is D3D11, while ONNX Runtime's DirectML provider is D3D12-backed. Its DML1 interface can accept a DirectML device and D3D12 command queue, but both must share the same parent D3D12 device. This is not a drop-in bridge for the existing captured D3D11 texture. Any GPU-resident implementation must explicitly design and validate resource sharing and synchronization.
+
+DirectML session constraints: disable memory-pattern optimization, use sequential execution, and serialize calls to a session. The provider is in sustained engineering; Microsoft's current Windows guidance recommends evaluating WinML for new Windows deployments. Keep the inference backend abstracted so provider choice can be revisited.
+
+References:
+- https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
+- https://onnxruntime.ai/docs/get-started/with-windows.html
