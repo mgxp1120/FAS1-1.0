@@ -43,6 +43,7 @@ public:
 
     // Non-blocking acquire of the latest frame (pool size = 1).
     // Returns false if no new frame is ready.
+    bool HasImage() const { return m_fallbackCopySrv != nullptr; }
     bool TryAcquireFrame(CapturedFrame& outFrame);
     void ReleaseFrame(CapturedFrame& frame);
 

@@ -6,11 +6,12 @@
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.Graphics.DirectX.h>
 #include <algorithm>
+#include <dwmapi.h>
 
 namespace ars1 {
 
 namespace {
-constexpr int32_t kCaptureBufferCount = 1; // Strict max 1-frame queue
+constexpr int32_t kCaptureBufferCount = 2;
 } // namespace
 
 CaptureSession::~CaptureSession() {
@@ -190,29 +191,6 @@ ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
     D3D11_TEXTURE2D_DESC desc{};
     captureTex->GetDesc(&desc);
 
-    // Zero-copy fast path: bind SRV directly to WGC surface texture when dimensions match content.
-    if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && desc.Width == w && desc.Height == h) {
-        if (m_cachedSourcePtr == captureTex && m_cachedDirectSrv) {
-            return m_cachedDirectSrv.get();
-        }
-
-        m_cachedDirectSrv = nullptr;
-        m_cachedSourcePtr = nullptr;
-
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-        srvDesc.Format = desc.Format;
-        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        srvDesc.Texture2D.MostDetailedMip = 0;
-        srvDesc.Texture2D.MipLevels = 1;
-
-        const HRESULT hr = m_d3dDevice->CreateShaderResourceView(
-            captureTex, &srvDesc, m_cachedDirectSrv.put());
-        if (SUCCEEDED(hr) && m_cachedDirectSrv) {
-            m_cachedSourcePtr = captureTex;
-            return m_cachedDirectSrv.get();
-        }
-    }
-
     // Fallback GPU-only copy path (no CPU readback, no per-frame allocation).
     if (!m_fallbackCopyTex || !m_fallbackCopySrv ||
         m_fallbackWidth != w || m_fallbackHeight != h || m_fallbackFormat != desc.Format) {
@@ -249,13 +227,17 @@ ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
     }
 
     // Copy subresource region matching content size (handles pooled textures larger than content).
-    D3D11_BOX srcBox{};
-    srcBox.left = 0;
-    srcBox.top = 0;
-    srcBox.front = 0;
-    srcBox.right = std::min(w, desc.Width);
-    srcBox.bottom = std::min(h, desc.Height);
-    srcBox.back = 1;
+    // Recorta barra de titulo e bordas: copia so a area do jogo.
+    RECT bounds{}, client{};
+    POINT origin{};
+    UINT left = 0, top = 0;
+    if (SUCCEEDED(::DwmGetWindowAttribute(m_targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
+        ::ClientToScreen(m_targetHwnd, &origin) && ::GetClientRect(m_targetHwnd, &client)) {
+        left = static_cast<UINT>(std::max<LONG>(origin.x - bounds.left, 0));
+        top = static_cast<UINT>(std::max<LONG>(origin.y - bounds.top, 0));
+    }
+    D3D11_BOX srcBox{ left, top, 0, std::min(left + w, desc.Width), std::min(top + h, desc.Height), 1 };
+    if (srcBox.right <= left || srcBox.bottom <= top) return nullptr;
     m_d3dContext->CopySubresourceRegion(m_fallbackCopyTex.get(), 0, 0, 0, 0, captureTex, 0, &srcBox);
     return m_fallbackCopySrv.get();
 }
@@ -310,8 +292,13 @@ bool CaptureSession::TryAcquireFrame(CapturedFrame& outFrame) {
             return false;
         }
 
-        const uint32_t w = static_cast<uint32_t>(contentSize.Width);
-        const uint32_t h = static_cast<uint32_t>(contentSize.Height);
+        RECT client{};
+        if (!::GetClientRect(m_targetHwnd, &client) || client.right <= 0 || client.bottom <= 0) {
+            frame.Close();
+            return false;
+        }
+        const uint32_t w = static_cast<uint32_t>(std::min<LONG>(client.right, contentSize.Width));
+        const uint32_t h = static_cast<uint32_t>(std::min<LONG>(client.bottom, contentSize.Height));
         ID3D11ShaderResourceView* srv = GetOrCreateSrvForTexture(captureTex.get(), w, h);
         if (!srv) {
             frame.Close();

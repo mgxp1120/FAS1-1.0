@@ -5,6 +5,8 @@
 #include "CaptureSession.h"
 #include "ShaderLibrary.h"
 #include "UpscalerPipeline.h"
+#include "CursorOverlay.h"
+#include <mmsystem.h>
 
 #include <winrt/base.h>
 #include <algorithm>
@@ -40,7 +42,9 @@ void PrintUsage() {
         << "  ARS1.exe --window <index|text>       Capture window by index or title substring\n"
         << "  ARS1.exe --mode quality|performance  quality = FSR 1 (default), performance = Bilinear+RCAS\n"
         << "  ARS1.exe --sharpness <0.0..2.0>      RCAS sharpness in stops (0.0 = max, default 0.25)\n"
-        << "  ARS1.exe --keep-aspect               Keep aspect ratio (black bars) instead of filling screen\n"
+        << "  ARS1.exe --stretch                   Fill the screen (default keeps aspect ratio)\n"
+        << "  ARS1.exe --resize <WxH>              Resize the game window before upscaling\n"
+        << "  ARS1.exe --no-sharpen                Disable RCAS\n"
         << "  ARS1.exe --vsync                     Enable VSync presentation\n"
         << "  ARS1.exe --no-cursor                 Disable cursor capture\n"
         << "  ARS1.exe --stop-event <name>         Named event used by the FAS1 launcher\n"
@@ -120,6 +124,39 @@ void EnableDpiAwareness() {
     }
 }
 
+void ResizeClient(HWND hwnd, int width, int height) {
+    if (::IsZoomed(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+    RECT wr{}, cr{};
+    if (!::GetWindowRect(hwnd, &wr) || !::GetClientRect(hwnd, &cr)) return;
+    ::SetWindowPos(hwnd, nullptr, 0, 0,
+        width + (wr.right - wr.left - cr.right), height + (wr.bottom - wr.top - cr.bottom),
+        SWP_NOMOVE | SWP_NOZORDER);
+    ::Sleep(500);
+}
+
+int Ask(const char* question, int max, int def) {
+    std::cout << question << " [Enter = " << def << "]: " << std::flush;
+    std::string line;
+    std::getline(std::cin, line);
+    const int v = std::atoi(line.c_str());
+    return (v >= 1 && v <= max) ? v : def;
+}
+
+void AskOptions(ars1::AppConfig& config, int& resizeW, int& resizeH) {
+    if (Ask("\nModo: 1) Quality (FSR 1)  2) Performance", 2, 1) == 2) {
+        config.mode = ars1::UpscaleMode::Performance;
+    }
+    const int sharp = Ask("Nitidez: 1) suave  2) normal  3) forte  4) desligada", 4, 2);
+    config.sharpnessStops = sharp == 1 ? 0.9f : sharp == 3 ? 0.0f : 0.4f;
+    config.enableSharpen = sharp != 4;
+    const int res = Ask("Tamanho do jogo: 1) manter  2) 1280x720  3) 1600x900  4) 960x540", 4, 1);
+    if (res == 2) { resizeW = 1280; resizeH = 720; }
+    if (res == 3) { resizeW = 1600; resizeH = 900; }
+    if (res == 4) { resizeW = 960; resizeH = 540; }
+    config.keepAspectRatio = Ask("Tela: 1) manter proporcao  2) esticar", 2, 1) == 1;
+    config.useVSync = Ask("VSync: 1) desligado  2) ligado", 2, 1) == 2;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -139,6 +176,8 @@ int main(int argc, char** argv) {
     std::string windowArg;
     std::string stopEventName;
     ars1::AppConfig config;
+    HWND hwndArg = nullptr;
+    int resizeW = 0, resizeH = 0;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -173,6 +212,15 @@ int main(int argc, char** argv) {
                 return 1;
             }
             config.sharpnessStops = std::clamp(val, 0.0f, 2.0f);
+        } else if (std::strcmp(arg, "--hwnd") == 0 && i + 1 < argc) {
+            hwndArg = reinterpret_cast<HWND>(static_cast<uintptr_t>(std::strtoull(argv[++i], nullptr, 10)));
+        } else if (std::strcmp(arg, "--no-sharpen") == 0) {
+            config.enableSharpen = false;
+        } else if (std::strcmp(arg, "--resize") == 0 && i + 1 < argc) {
+            if (sscanf_s(argv[++i], "%dx%d", &resizeW, &resizeH) != 2 || resizeW < 320 || resizeH < 200) {
+                ars1::LogError("Use --resize LARGURAxALTURA, ex.: 1280x720");
+                return 1;
+            }
         } else if (std::strcmp(arg, "--window") == 0 && i + 1 < argc) {
             hasWindowArg = true;
             windowArg = argv[++i];
@@ -200,7 +248,13 @@ int main(int argc, char** argv) {
     }
 
     std::size_t selectedIndex = 0;
-    if (hasWindowArg) {
+    if (hwndArg) {
+        while (selectedIndex < windows.size() && windows[selectedIndex].hwnd != hwndArg) ++selectedIndex;
+        if (selectedIndex == windows.size()) {
+            ars1::LogError("A janela escolhida nao existe mais.");
+            return 1;
+        }
+    } else if (hasWindowArg) {
         if (!FindWindowByArg(windows, windowArg, selectedIndex)) {
             ars1::LogError("No matching window found for: " + windowArg);
             PrintWindowList(windows);
@@ -210,6 +264,7 @@ int main(int argc, char** argv) {
         if (!SelectWindowInteractive(windows, selectedIndex)) {
             return 0;
         }
+        AskOptions(config, resizeW, resizeH);
     }
 
     if (!stopEventName.empty()) {
@@ -225,6 +280,8 @@ int main(int argc, char** argv) {
     ars1::LogInfo("Target: " + ars1::ToUtf8(target.title) +
                   " [" + std::to_string(target.clientWidth) + "x" +
                   std::to_string(target.clientHeight) + "]");
+
+    if (resizeW > 0) ResizeClient(target.hwnd, resizeW, resizeH);
 
     ars1::OutputWindow outputWindow;
     if (!outputWindow.Create(::GetModuleHandleW(nullptr), target.hwnd)) {
@@ -247,7 +304,13 @@ int main(int argc, char** argv) {
             d3d.GetDevice(),
             d3d.GetContext(),
             d3d.GetWinRTDevice(),
-            config.captureCursor)) {
+            false)) { // o cursor e desenhado por nos
+        return 1;
+    }
+
+    ars1::CursorOverlay cursor;
+    if (config.captureCursor && !cursor.Initialize(d3d.GetDevice())) {
+        ars1::LogError("Nao foi possivel iniciar o cursor alinhado.");
         return 1;
     }
 
@@ -263,7 +326,6 @@ int main(int argc, char** argv) {
         ars1::LogInfo("Warning: Could not register hotkey Ctrl+Shift+O (already in use).");
     }
 
-    outputWindow.Show();
     ars1::LogInfo(
         std::string("Running fullscreen (") +
         std::to_string(outputWindow.GetWidth()) + "x" +
@@ -279,11 +341,17 @@ int main(int argc, char** argv) {
     auto fpsWindowStart = std::chrono::steady_clock::now();
     uint64_t framesInWindow = 0;
     ars1::FrameTimings timings{};
+    ID3D11ShaderResourceView* lastSrv = nullptr;
+    uint32_t lastW = 0, lastH = 0;
+    bool shown = false;
+    bool warned = false;
+    ::timeBeginPeriod(1);
+    ::SetForegroundWindow(target.hwnd);
 
     while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed() &&
            (!g_externalStopEvent || ::WaitForSingleObject(g_externalStopEvent, 0) != WAIT_OBJECT_0)) {
         const DWORD waitResult = ::MsgWaitForMultipleObjects(
-            1, waitHandles, FALSE, 100, QS_ALLINPUT);
+            1, waitHandles, FALSE, 4, QS_ALLINPUT);
 
         MSG msg{};
         while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -310,35 +378,44 @@ int main(int argc, char** argv) {
             break;
         }
 
-        if (waitResult == WAIT_OBJECT_0 || waitResult == WAIT_TIMEOUT) {
-            ars1::CapturedFrame frame;
-            if (capture.TryAcquireFrame(frame)) {
+        (void)waitResult;
+        bool redraw = false;
+        ars1::CapturedFrame frame;
+        if (capture.TryAcquireFrame(frame)) {
+            lastSrv = frame.srv; // copia propria, continua valida apos liberar o frame
+            lastW = frame.width;
+            lastH = frame.height;
+            redraw = true;
+            capture.ReleaseFrame(frame);
+        }
+        if (!capture.HasImage()) lastSrv = nullptr;
+
+        // Fora do jogo (Alt+Tab): esconde a imagem e devolve o mouse.
+        const HWND fg = ::GetForegroundWindow();
+        if (!fg || ::GetAncestor(fg, GA_ROOTOWNER) != target.hwnd || ::IsIconic(target.hwnd)) {
+            if (shown) { outputWindow.Hide(); cursor.Release(); shown = false; }
+        } else if (lastSrv) {
+            if (!shown) { outputWindow.Show(); shown = true; redraw = true; }
+            if (config.captureCursor && cursor.Update(target.hwnd)) redraw = true;
+            if (redraw) {
                 const ars1::ViewportRect dstVp = outputWindow.ComputeViewportRect(
-                    frame.width, frame.height, config.keepAspectRatio);
-
-                const bool rendered = pipeline.RenderFrame(
-                    d3d.GetContext(),
-                    frame.srv,
-                    frame.width,
-                    frame.height,
-                    d3d.GetBackBufferRtv(),
-                    d3d.GetSwapChainWidth(),
-                    d3d.GetSwapChainHeight(),
-                    dstVp,
-                    config,
-                    timings);
-
-                if (rendered) {
+                    lastW, lastH, config.keepAspectRatio);
+                if (!warned && lastW >= static_cast<uint32_t>(dstVp.width)) {
+                    ars1::LogInfo("AVISO: o jogo ja esta no tamanho da tela, nao ha upscaling. "
+                                  "Use modo janela em resolucao menor.");
+                    warned = true;
+                }
+                if (pipeline.RenderFrame(d3d.GetContext(), lastSrv, lastW, lastH,
+                        d3d.GetBackBufferRtv(), d3d.GetSwapChainWidth(), d3d.GetSwapChainHeight(),
+                        dstVp, config, timings)) {
+                    cursor.Draw(d3d.GetContext(), d3d.GetBackBufferRtv(), d3d.GetLinearClampSampler(), dstVp);
                     const HRESULT hr = d3d.Present(config.useVSync);
                     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
                         ars1::LogError("D3D11 device lost during Present: " + ars1::FormatHResult(hr));
-                        capture.ReleaseFrame(frame);
                         break;
                     }
                     ++framesInWindow;
                 }
-
-                capture.ReleaseFrame(frame);
             }
         }
 
@@ -370,6 +447,8 @@ int main(int argc, char** argv) {
         ::UnregisterHotKey(nullptr, ars1::kHotkeyOverlayId);
     }
 
+    cursor.Release();
+    ::timeEndPeriod(1);
     capture.Stop();
     pipeline.Shutdown();
     outputWindow.Hide();

@@ -158,6 +158,8 @@ target_link_libraries(ARS1 PRIVATE
     d3d11
     dxgi
     d3dcompiler
+    magnification
+    winmm
     dwmapi
     shcore
     user32

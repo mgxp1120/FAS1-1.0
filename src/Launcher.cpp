@@ -152,12 +152,14 @@ void StartEngine() {
     std::wostringstream sharpnessArg;
     sharpnessArg << std::fixed << std::setprecision(2) << sharpness;
 
-    std::wstring command = Quote(engine) + L" --window " +
-        std::to_wstring(index) + L" --mode " + modeArg +
+    std::wstring command = Quote(engine) + L" --hwnd " +
+        std::to_wstring(reinterpret_cast<uintptr_t>(g_windows[index].hwnd)) + L" --mode " + modeArg +
         L" --sharpness " + sharpnessArg.str() +
         L" --stop-event " + Quote(g_stopEventName);
     if (::SendMessageW(g_aspectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED)
         command += L" --keep-aspect";
+    else
+        command += L" --stretch";
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -213,7 +215,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ::SendMessageW(g_modeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         addLabel(270, 126, 210, L"Nitidez RCAS (0 a 2)");
-        g_sharpnessEdit = ::CreateWindowW(L"EDIT", L"0.25", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+        g_sharpnessEdit = ::CreateWindowW(L"EDIT", L"0.40", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             WS_BORDER | ES_AUTOHSCROLL, 270, 150, 100, 26, hwnd,
             reinterpret_cast<HMENU>(ID_SHARPNESS), nullptr, nullptr);
         ::SendMessageW(g_sharpnessEdit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -228,6 +230,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_status = ::CreateWindowW(L"STATIC", L"Carregando janelas...",
             WS_CHILD | WS_VISIBLE, 24, 294, 472, 42, hwnd, reinterpret_cast<HMENU>(ID_STATUS), nullptr, nullptr);
         ::SendMessageW(g_status, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        ::SendMessageW(g_aspectCheck, BM_SETCHECK, BST_CHECKED, 0);
         RefreshWindows();
         UpdateButtons();
         return 0;

@@ -437,7 +437,7 @@ bool UpscalerPipeline::RenderFrame(
     }
 
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Rcas);
-    const bool rcasOk = RunRcasPass(
+    const bool rcasOk = !config.enableSharpen || RunRcasPass(
         context, m_intermediateSrv.get(), m_outputUav.get(), dstW, dstH, config.sharpnessStops);
     m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
 
@@ -469,7 +469,8 @@ bool UpscalerPipeline::RenderFrame(
     context->VSSetShader(m_presentVs.get(), nullptr, 0);
     context->PSSetShader(m_presentPs.get(), nullptr, 0);
 
-    ID3D11ShaderResourceView* presentSrvs[1] = { m_outputSrv.get() };
+    ID3D11ShaderResourceView* presentSrvs[1] = {
+        config.enableSharpen ? m_outputSrv.get() : m_intermediateSrv.get() };
     context->PSSetShaderResources(0, 1, presentSrvs);
     context->PSSetSamplers(0, 1, &m_linearClampSampler);
 

@@ -28,7 +28,8 @@ struct AppConfig {
     UpscaleMode mode = UpscaleMode::Quality;
     bool enableSmaa = false;        // Wired in Stage 3
     float sharpnessStops = 0.25f;   // RCAS stops (0.0 = max sharpness)
-    bool keepAspectRatio = false;   // false = fill fullscreen without side borders
+    bool keepAspectRatio = true;
+    bool enableSharpen = true;
     bool captureCursor = true;      // Embed game cursor inside WGC captured frame
     bool useVSync = false;          // false = lowest latency (Present(0, tearing))
     bool showOverlay = true;        // Toggled by hotkey (rendered by ImGui in Stage 4)
