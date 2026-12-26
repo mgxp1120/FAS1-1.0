@@ -130,6 +130,22 @@ DirectML redistributable. It creates a D3D12 device and compute queue on the
 same DXGI adapter as the D3D11 renderer, creates the DirectML device, and
 initializes the resident ONNX Runtime session through the DML1 API.
 
+Before changing the model input size or selecting a lighter network, measure the
+actual DirectML inference cost on the target GPU. The native engine now includes
+a model-only resolution sweep:
+
+~~~powershell
+.\ARS1.exe --rlfn-benchmark .\models\rlfn_ntire_x4.onnx --rlfn-provider dml
+~~~
+
+It warms up each size, then reports the median of three runs at 160x90,
+240x135, 320x180, and 480x270, including the x4 output size and theoretical
+inference FPS. These numbers deliberately exclude capture, staging readback,
+CPU tensor conversion, output upload, sharpening, and presentation. Do not
+interpret them as game FPS; use them to separate model compute cost from the
+rest of the pipeline. The engine also logs the actual capture-to-model-to-
+viewport dimension mapping and the first live inference time in ARS1.log.
+
 The current frame path is:
 
 1. Capture a selected window through Windows.Graphics.Capture.
