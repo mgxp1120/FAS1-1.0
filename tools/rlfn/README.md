@@ -75,8 +75,13 @@ and compares ONNX Runtime CPU output against PyTorch on a deterministic
 input. Default tolerances are rtol=1e-4 and atol=0.02 in the model's
 0..255 pixel scale.
 
-Both models accept NCHW RGB float32 tensors in the 0..255 range. The exporter
-stores ars1.scale, ars1.architecture, and ars1.publisher in ONNX metadata.
+The official ByteDance test path converts RGB images to NCHW float32 and
+divides pixel values by 255 before the network. FAS1 keeps its existing native
+0..255 tensor interface: the exported ONNX wrapper divides by 255 before the
+official network and multiplies the result by 255 afterward. The exporter
+stores the external input range, internal network input range, output range,
+scale, architecture, and publisher in ONNX metadata; the native runtime
+rejects models with a missing or incompatible preprocessing contract.
 Dynamic height/width axes are enabled.
 
 Run the contract validator for either model:
