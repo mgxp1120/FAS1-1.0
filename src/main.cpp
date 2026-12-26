@@ -727,8 +727,10 @@ int main(int argc, char** argv) {
                 config.mode = ars1::UpscaleMode::Quality;
             } else if (::_stricmp(modeStr, "performance") == 0 || ::_stricmp(modeStr, "bilinear") == 0) {
                 config.mode = ars1::UpscaleMode::Performance;
-            } else if (::_stricmp(modeStr, "rlfn") == 0 || ::_stricmp(modeStr, "ai") == 0) {
+            } else if (::_stricmp(modeStr, "rlfn") == 0 || ::_stricmp(modeStr, "ai") == 0 || ::_stricmp(modeStr, "rlfn-x2") == 0) {
                 config.mode = ars1::UpscaleMode::Rlfn;
+            } else if (::_stricmp(modeStr, "rlfn-x4") == 0) {
+                config.mode = ars1::UpscaleMode::RlfnX4;
             } else {
                 ars1::LogError(std::string("Unknown --mode value: ") + modeStr);
                 PrintUsage();
@@ -821,8 +823,8 @@ int main(int argc, char** argv) {
                 return 1;
             }
             const std::size_t expectedDmlOutput =
-                static_cast<std::size_t>(dmlWidth) * 4u *
-                static_cast<std::size_t>(dmlHeight) * 4u * 3u;
+                static_cast<std::size_t>(dmlWidth) * runtime.GetScale() *
+                static_cast<std::size_t>(dmlHeight) * runtime.GetScale() * 3u;
             if (dmlOutput.size() != expectedDmlOutput ||
                 !std::all_of(dmlOutput.begin(), dmlOutput.end(),
                     [](float value) { return std::isfinite(value); })) {
@@ -845,8 +847,8 @@ int main(int argc, char** argv) {
             { 32, 48 },
             { 64, 64 },
             { 48, 80 },
-            { 320, 180 }, // 720p target quarter-resolution
-            { 480, 270 }, // 1080p target quarter-resolution
+            { 320, 180 }, // representative mid-size inference
+            { 480, 270 }, // representative larger inference
         };
         const std::size_t testSizeCount =
             rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML ? 4u : 5u;
@@ -890,13 +892,13 @@ int main(int argc, char** argv) {
             }
 
             const std::size_t expected =
-                static_cast<std::size_t>(testWidth) * 4u *
-                static_cast<std::size_t>(testHeight) * 4u * 3u;
+                static_cast<std::size_t>(testWidth) * runtime.GetScale() *
+                static_cast<std::size_t>(testHeight) * runtime.GetScale() * 3u;
             if (completedWidth != testWidth || completedHeight != testHeight ||
                 output.size() != expected ||
                 !std::all_of(output.begin(), output.end(),
                     [](float value) { return std::isfinite(value); })) {
-                ars1::LogError("RLFN worker returned an invalid x4 output tensor.");
+                ars1::LogError("RLFN worker returned an invalid model-scale output tensor.");
                 worker.Stop();
                 return 1;
             }
@@ -923,7 +925,8 @@ int main(int argc, char** argv) {
             char result[160]{};
             std::snprintf(result, sizeof(result),
                 "RLFN worker smoke test PASS (%ux%u -> %ux%u, %.2f ms).",
-                testWidth, testHeight, testWidth * 4u, testHeight * 4u, elapsedMs);
+                testWidth, testHeight, testWidth * runtime.GetScale(),
+                testHeight * runtime.GetScale(), elapsedMs);
             ars1::LogInfo(result);
         }
         worker.Stop();
@@ -945,7 +948,7 @@ int main(int argc, char** argv) {
         return ars1::RunD3DInteropSelfTest() ? 0 : 1;
     }
 
-    if (config.mode == ars1::UpscaleMode::Rlfn && !allowExperimentalRlfn) {
+    if (ars1::IsRlfnMode(config.mode) && !allowExperimentalRlfn) {
         ars1::LogError("RLFN is experimental. Start it from the launcher confirmation or pass --experimental-rlfn explicitly.");
         return 2;
     }
@@ -1006,12 +1009,15 @@ int main(int argc, char** argv) {
     if (!pipeline.Initialize(d3d.GetDevice(), d3d.GetLinearClampSampler())) {
         return 1;
     }
-    if (config.mode == ars1::UpscaleMode::Rlfn) {
-        const std::wstring modelPath = GetRlfnModelPath();
+    if (ars1::IsRlfnMode(config.mode)) {
+        const bool useX4Model = config.mode == ars1::UpscaleMode::RlfnX4;
+        const std::wstring modelPath = GetRlfnModelPath(useX4Model);
         bool rlfnReady = !modelPath.empty() &&
             ::GetFileAttributesW(modelPath.c_str()) != INVALID_FILE_ATTRIBUTES;
         if (!rlfnReady) {
-            ars1::LogError("RLFN model not found. Expected models\\rlfn_ntire_x4.onnx beside ARS1.exe.");
+            ars1::LogError(useX4Model
+                ? "RLFN x4 model not found. Expected models\\rlfn_ntire_x4.onnx beside ARS1.exe."
+                : "RLFN-S x2 model not found. Expected models\\rlfn_s_x2.onnx beside ARS1.exe.");
         } else {
             rlfnReady = pipeline.InitializeRlfn(
                 modelPath, ars1::RlfnExecutionProvider::DirectML);
@@ -1061,7 +1067,8 @@ int main(int argc, char** argv) {
         std::to_string(outputWindow.GetWidth()) + "x" +
         std::to_string(outputWindow.GetHeight()) +
         ", mode=" + (config.mode == ars1::UpscaleMode::Quality ? "Quality (FSR 1)" :
-         config.mode == ars1::UpscaleMode::Rlfn ? "RLFN x4 (DirectML)" : "Performance (Bilinear+RCAS)") +
+         config.mode == ars1::UpscaleMode::Rlfn ? "RLFN-S x2 (DirectML)" :
+         config.mode == ars1::UpscaleMode::RlfnX4 ? "RLFN NTIRE x4 (DirectML)" : "Performance (Bilinear+RCAS)") +
         ", aspect=" + (config.keepAspectRatio ? "keep" : "fill") +
         ", sharpness=" + std::to_string(config.sharpnessStops) +
         ", tearing=" + (d3d.IsTearingSupported() ? "yes" : "no") +
@@ -1155,7 +1162,7 @@ int main(int argc, char** argv) {
         if (elapsedSec >= 1.0) {
             timings.outputFps = static_cast<double>(framesInWindow) / elapsedSec;
             const char* upscaleLabel = config.mode == ars1::UpscaleMode::Quality ? "EASU" :
-                config.mode == ars1::UpscaleMode::Rlfn ? "RLFN" : "Bilinear";
+                ars1::IsRlfnMode(config.mode) ? "RLFN" : "Bilinear";
             char statsBuf[160]{};
             std::snprintf(
                 statsBuf,
