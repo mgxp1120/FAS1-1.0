@@ -65,7 +65,6 @@ bool RlfnRuntime::Initialize(
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
         options.DisableMemPattern();
-        options.DisablePerSessionThreads();
 
         if (provider == RlfnExecutionProvider::DirectML) {
             const OrtDmlApi* dmlApi = nullptr;
