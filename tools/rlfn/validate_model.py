@@ -67,7 +67,24 @@ def main() -> int:
     if scale not in (2, 4):
         raise RuntimeError(f"Unsupported RLFN spatial scale: {scale}.")
 
-    print(f"ONNX checker: PASS | scale: x{scale} | provider: {session.get_providers()}")
+    expected_ranges = {
+        "ars1.input_range": "0..255",
+        "ars1.network_input_range": "0..1",
+        "ars1.output_range": "0..255",
+    }
+    for key, expected_value in expected_ranges.items():
+        actual_value = metadata.get(key)
+        if actual_value != expected_value:
+            raise RuntimeError(
+                f"ONNX preprocessing metadata {key!r} must be "
+                f"{expected_value!r}, got {actual_value!r}."
+            )
+
+    print(
+        f"ONNX checker: PASS | scale: x{scale} | "
+        f"external range: 0..255 -> network: 0..1 -> output: 0..255 | "
+        f"provider: {session.get_providers()}"
+    )
     print(f"Input: {inp.name} {inp.shape} {inp.type}")
     print(f"Output: {out.name} {out.shape} {out.type}")
 
