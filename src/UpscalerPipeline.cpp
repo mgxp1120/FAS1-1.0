@@ -159,13 +159,30 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
     return true;
 }
 
+bool UpscalerPipeline::IsSourceFrameFresh(
+    std::chrono::steady_clock::time_point capturedAt,
+    std::chrono::steady_clock::time_point now,
+    std::chrono::milliseconds maxAge) noexcept {
+    if (capturedAt.time_since_epoch().count() == 0 ||
+        maxAge.count() <= 0 || now < capturedAt) {
+        return false;
+    }
+    return (now - capturedAt) <= maxAge;
+}
+
 bool UpscalerPipeline::InitializeRlfn(
     const std::wstring& modelPath,
-    RlfnExecutionProvider provider) {
+    RlfnExecutionProvider provider,
+    std::chrono::milliseconds maxSourceFrameAge) {
     if (!m_device) {
         LogError("RLFN initialization requires an initialized D3D11 pipeline.");
         return false;
     }
+    if (maxSourceFrameAge.count() <= 0) {
+        LogError("RLFN source-frame freshness limit must be positive.");
+        return false;
+    }
+    m_rlfnMaxSourceFrameAge = maxSourceFrameAge;
     m_rlfnConsecutiveFailures = 0;
     m_rlfnStaleResultsDropped = 0;
     m_rlfnAdaptiveInputScalePermille = 1000u;
@@ -289,6 +306,7 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnConsecutiveFailures = 0;
     m_rlfnStaleResultsDropped = 0;
     m_rlfnAdaptiveInputScalePermille = 1000u;
+    m_rlfnMaxSourceFrameAge = std::chrono::milliseconds(1000);
     m_rlfnDisabledForSession = false;
 
     m_outputUav = nullptr;
@@ -454,14 +472,14 @@ bool UpscalerPipeline::RunRlfnInference(
             return m_hasRlfnOutput;
         }
         m_rlfnConsecutiveFailures = 0;
-        constexpr auto kMaxRlfnSourceFrameAge = std::chrono::milliseconds(1000);
+        const auto completedAt = std::chrono::steady_clock::now();
         if (completedCapturedAt.time_since_epoch().count() == 0) {
             error = "RLFN worker result did not carry a valid source-frame timestamp.";
             return m_hasRlfnOutput;
         }
         const double sourceFrameAgeMs = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - completedCapturedAt).count();
-        if (sourceFrameAgeMs > static_cast<double>(kMaxRlfnSourceFrameAge.count())) {
+            completedAt - completedCapturedAt).count();
+        if (!IsSourceFrameFresh(completedCapturedAt, completedAt, m_rlfnMaxSourceFrameAge)) {
             ++m_rlfnStaleResultsDropped;
             const uint32_t previousScale = m_rlfnAdaptiveInputScalePermille;
             if (m_rlfnAdaptiveInputScalePermille > 667u) {
@@ -924,17 +942,18 @@ bool UpscalerPipeline::RenderFrame(
         if (!aiError.empty()) {
             LogError(aiError);
         }
-        constexpr auto kMaxRlfnOutputAge = std::chrono::milliseconds(1000);
+        const auto outputCheckTime = std::chrono::steady_clock::now();
         const bool hasFreshOutput = hasUsableOutput &&
-            m_rlfnOutputTimestamp.time_since_epoch().count() != 0 &&
-            (std::chrono::steady_clock::now() - m_rlfnOutputTimestamp) <= kMaxRlfnOutputAge;
+            IsSourceFrameFresh(m_rlfnOutputTimestamp, outputCheckTime, m_rlfnMaxSourceFrameAge);
 
         if (!hasFreshOutput) {
             // Never freeze the game indefinitely on an old AI result. Keep the
             // last good texture available for recovery, but present the live
             // FSR path until a fresh inference result arrives.
             if (hasUsableOutput && !m_rlfnStaleFallbackLogged) {
-                LogInfo("RLFN output exceeded the 1000 ms freshness limit; using live FSR fallback.");
+                LogInfo("RLFN output exceeded the " +
+                    std::to_string(m_rlfnMaxSourceFrameAge.count()) +
+                    " ms source-frame freshness limit; using live FSR fallback.");
                 m_rlfnStaleFallbackLogged = true;
             }
             upscaleOk = RunFsrEasuPass(
