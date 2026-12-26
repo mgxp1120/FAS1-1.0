@@ -257,15 +257,17 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnInputUav = nullptr;
     m_rlfnInputSrv = nullptr;
     m_rlfnInputTex = nullptr;
-    m_rlfnStagingTex = nullptr;
+    for (auto& slot : m_rlfnReadbackSlots) {
+        slot.stagingTexture = nullptr;
+        slot.completionQuery = nullptr;
+        slot.pending = false;
+    }
     m_rlfnOutputSrv = nullptr;
     m_rlfnOutputTex = nullptr;
     m_rlfnInput.clear();
     m_rlfnOutput.clear();
     m_rlfnRgba.clear();
     m_rlfnInputWidth = m_rlfnInputHeight = 0;
-    m_rlfnStagingWidth = m_rlfnStagingHeight = 0;
-    m_rlfnStagingFormat = DXGI_FORMAT_UNKNOWN;
     m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
     m_hasRlfnOutput = false;
 
@@ -612,62 +614,79 @@ bool UpscalerPipeline::RunRlfnInference(
         return m_hasRlfnOutput;
     }
 
-    if (!m_rlfnStagingTex ||
-        m_rlfnStagingWidth != aiWidth ||
-        m_rlfnStagingHeight != aiHeight ||
-        m_rlfnStagingFormat != DXGI_FORMAT_R8G8B8A8_UNORM) {
-        m_rlfnStagingTex = nullptr;
-        D3D11_TEXTURE2D_DESC stagingDesc{};
-        stagingDesc.Width = aiWidth;
-        stagingDesc.Height = aiHeight;
-        stagingDesc.MipLevels = 1;
-        stagingDesc.ArraySize = 1;
-        stagingDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        stagingDesc.SampleDesc.Count = 1;
-        stagingDesc.Usage = D3D11_USAGE_STAGING;
-        stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        hr = m_device->CreateTexture2D(&stagingDesc, nullptr, m_rlfnStagingTex.put());
-        if (FAILED(hr)) {
-            error = "Could not create RLFN readback texture: " + FormatHResult(hr);
-            return m_hasRlfnOutput;
+    // Poll completed readbacks without waiting for the GPU. Only submit one
+    // frame when the inference worker is ready; old captures are dropped.
+    if (m_rlfnWorker.CanAcceptInput()) {
+        for (auto& slot : m_rlfnReadbackSlots) {
+            if (!slot.pending || !slot.completionQuery || !slot.stagingTexture) {
+                continue;
+            }
+
+            BOOL completed = FALSE;
+            const HRESULT queryHr = context->GetData(
+                slot.completionQuery.get(), &completed, sizeof(completed),
+                D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (queryHr == S_FALSE || (SUCCEEDED(queryHr) && !completed)) {
+                continue;
+            }
+            if (FAILED(queryHr)) {
+                LogError("RLFN asynchronous readback query failed: " + FormatHResult(queryHr));
+                slot.pending = false;
+                continue;
+            }
+
+            const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
+            try {
+                if (m_rlfnInput.size() != planeSize * 3u) {
+                    m_rlfnInput.resize(planeSize * 3u);
+                }
+            } catch (const std::bad_alloc&) {
+                error = "Not enough system memory to prepare the RLFN input tensor.";
+                slot.pending = false;
+                return m_hasRlfnOutput;
+            }
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            const HRESULT mapHr = context->Map(
+                slot.stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped);
+            if (FAILED(mapHr) || !mapped.pData) {
+                error = "Could not map completed RLFN readback texture: " + FormatHResult(mapHr);
+                slot.pending = false;
+                return m_hasRlfnOutput;
+            }
+
+            const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
+            for (uint32_t y = 0; y < aiHeight; ++y) {
+                const auto* row = pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
+                for (uint32_t x = 0; x < aiWidth; ++x) {
+                    const std::size_t pixelIndex = static_cast<std::size_t>(y) * aiWidth + x;
+                    const std::size_t offset = static_cast<std::size_t>(x) * 4u;
+                    m_rlfnInput[pixelIndex] = static_cast<float>(row[offset]);
+                    m_rlfnInput[planeSize + pixelIndex] = static_cast<float>(row[offset + 1u]);
+                    m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset + 2u]);
+                }
+            }
+            context->Unmap(slot.stagingTexture.get(), 0);
+            slot.pending = false;
+
+            if (!m_rlfnWorker.Submit(m_rlfnInput, aiWidth, aiHeight)) {
+                error = "RLFN worker did not accept the completed asynchronous readback.";
+            }
+            break;
         }
-        m_rlfnStagingWidth = aiWidth;
-        m_rlfnStagingHeight = aiHeight;
-        m_rlfnStagingFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 
-    const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
-    try {
-        m_rlfnInput.resize(planeSize * 3u);
-    } catch (const std::bad_alloc&) {
-        error = "Not enough system memory to prepare the RLFN input tensor.";
-        return m_hasRlfnOutput;
-    }
-
-    // Diagnostic bridge reads back only the reduced model input, not the full
-    // captured frame. GPU-resident D3D11/D3D12 interop remains future work.
-    context->CopyResource(m_rlfnStagingTex.get(), m_rlfnInputTex.get());
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    hr = context->Map(m_rlfnStagingTex.get(), 0, D3D11_MAP_READ, 0, &mapped);
-    if (FAILED(hr) || !mapped.pData) {
-        error = "Could not map RLFN pre-downscale readback texture: " + FormatHResult(hr);
-        return m_hasRlfnOutput;
-    }
-    const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
-    for (uint32_t y = 0; y < aiHeight; ++y) {
-        const auto* row = pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
-        for (uint32_t x = 0; x < aiWidth; ++x) {
-            const std::size_t pixelIndex = static_cast<std::size_t>(y) * aiWidth + x;
-            const std::size_t offset = static_cast<std::size_t>(x) * 4u;
-            m_rlfnInput[pixelIndex] = static_cast<float>(row[offset]);
-            m_rlfnInput[planeSize + pixelIndex] = static_cast<float>(row[offset + 1u]);
-            m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset + 2u]);
+    // Queue another reduced frame only if inference is idle. The event query
+    // makes the following Map non-blocking in a later render iteration.
+    if (m_rlfnWorker.CanAcceptInput()) {
+        auto freeSlot = std::find_if(
+            m_rlfnReadbackSlots.begin(), m_rlfnReadbackSlots.end(),
+            [](const RlfnReadbackSlot& slot) { return !slot.pending; });
+        if (freeSlot != m_rlfnReadbackSlots.end()) {
+            context->CopyResource(freeSlot->stagingTexture.get(), m_rlfnInputTex.get());
+            context->End(freeSlot->completionQuery.get());
+            freeSlot->pending = true;
         }
-    }
-    context->Unmap(m_rlfnStagingTex.get(), 0);
-
-    if (!m_rlfnWorker.Submit(m_rlfnInput, aiWidth, aiHeight) && !newOutputReady) {
-        error = "RLFN worker did not accept the latest frame.";
     }
     return m_hasRlfnOutput;
 }
