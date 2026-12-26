@@ -33,6 +33,16 @@ jobs:
           Expand-Archive -Path onnxruntime-directml.nupkg -DestinationPath packages/onnxruntime-directml -Force
           Expand-Archive -Path directml.nupkg -DestinationPath packages/directml -Force
 
+      - name: Inspect native NuGet package layout
+        shell: pwsh
+        run: |
+          Get-ChildItem packages/onnxruntime-directml -Recurse -File |
+            Where-Object { $_.Name -in @("onnxruntime_cxx_api.h", "dml_provider_factory.h", "onnxruntime.lib", "onnxruntime.dll") } |
+            Select-Object -ExpandProperty FullName
+          Get-ChildItem packages/directml -Recurse -File |
+            Where-Object { $_.Name -in @("DirectML.h", "DirectML.lib", "DirectML.dll") } |
+            Select-Object -ExpandProperty FullName
+
       - name: Configure CMake (x64, ONNX Runtime + DirectML)
         shell: pwsh
         run: |
