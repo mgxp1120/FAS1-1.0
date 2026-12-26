@@ -9,14 +9,29 @@ on:
 
 jobs:
   build-windows:
+    needs: validate-official-rlfn
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure CMake (x64)
-        run: cmake -S . -B build -A x64
+      - name: Download validated RLFN ONNX model
+        uses: actions/download-artifact@v4
+        with:
+          name: rlfn-ntire-x4-onnx
+          path: build/models
+
+      - name: Install pinned ONNX Runtime DirectML package
+        shell: pwsh
+        run: |
+          $package = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg"
+          Invoke-WebRequest -Uri $package -OutFile onnxruntime-directml.nupkg
+          New-Item -ItemType Directory -Force -Path packages/onnxruntime-directml | Out-Null
+          Expand-Archive -Path onnxruntime-directml.nupkg -DestinationPath packages/onnxruntime-directml -Force
+
+      - name: Configure CMake (x64, ONNX Runtime)
+        run: cmake -S . -B build -A x64 -DARS1_ENABLE_ONNXRUNTIME=ON "-DORT_ROOT=$PWD/packages/onnxruntime-directml"
 
       - name: Build Release
         run: cmake --build build --config Release --parallel
