@@ -62,10 +62,13 @@ bool RunD3DInteropSelfTest() {
     textureDesc.BindFlags =
         D3D11_BIND_SHADER_RESOURCE |
         D3D11_BIND_RENDER_TARGET;
-    // Use the NT shared handle plus the shared D3D11/D3D12 fence below.
-    // A keyed mutex is not used by the D3D12 side and must not be combined
-    // with this fence-only ownership protocol.
-    textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+    // D3D11.1's guaranteed NT-handle texture-sharing path uses the
+    // NTHANDLE + KEYEDMUTEX flag combination. The actual cross-API handoff
+    // below is validated with a shared D3D11/D3D12 fence; the keyed-mutex
+    // capability is present for resource-creation compatibility.
+    textureDesc.MiscFlags =
+        D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
+        D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
 
     winrt::com_ptr<ID3D11Texture2D> texture11;
     hr = device11->CreateTexture2D(&textureDesc, nullptr, texture11.put());
@@ -339,7 +342,13 @@ bool RunD3DInteropSelfTest() {
     readback12->Unmap(0, &noWrites);
 
     if (!pixelMatches) {
-        LogError("D3D11/D3D12 interop selftest copied unexpected texture pixel data.");
+        LogError(
+            "D3D11/D3D12 interop selftest copied unexpected texture pixel data "
+            "(RGBA=" +
+            std::to_string(bytes[pixelOffset + 0]) + "," +
+            std::to_string(bytes[pixelOffset + 1]) + "," +
+            std::to_string(bytes[pixelOffset + 2]) + "," +
+            std::to_string(bytes[pixelOffset + 3]) + ").");
         return false;
     }
 
