@@ -263,6 +263,15 @@ This prevents a slow inference that began on a pause/menu frame from replacing
 the live game image seconds later. The worker selftest verifies exact timestamp
 round-trip together with input-buffer recycling.
 
+When an output is repeatedly stale on a slower GPU, the pipeline reduces the
+model input resolution for subsequent inferences: 100% -> 66.7% -> 50% of the
+normal input dimensions. For a 1920x1080 x2 target this yields 960x540, then
+640x360, then 480x270. The model output is fitted to the full presentation
+viewport with the existing GPU resampler. Each stale result is still discarded;
+adaptive scaling does not extend the freshness limit or permit old images to
+reappear. The selected adaptive scale is retained for the rest of that session
+to avoid oscillating resolution and quality between frames.
+
 Pipeline failures emit a rate-limited `RenderFrame failed at ...` diagnostic
 with source and viewport dimensions. This distinguishes resource allocation,
 invalid inputs, the upscale/fallback pass, and RCAS failures without filling
