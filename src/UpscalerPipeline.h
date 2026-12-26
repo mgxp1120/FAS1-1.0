@@ -137,6 +137,7 @@ private:
     DXGI_FORMAT m_rlfnStagingFormat = DXGI_FORMAT_UNKNOWN;
     uint32_t m_rlfnOutputWidth = 0;
     uint32_t m_rlfnOutputHeight = 0;
+    bool m_hasRlfnOutput = false;
     std::vector<float> m_rlfnInput;
     std::vector<float> m_rlfnOutput;
     std::vector<uint8_t> m_rlfnRgba;
