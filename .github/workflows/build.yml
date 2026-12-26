@@ -43,5 +43,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install ONNX validation test dependencies
+        run: python -m pip install numpy onnx onnxruntime
+
       - name: Compile-check RLFN scripts
         run: python -m compileall -q tools/rlfn
+
+      - name: Test RLFN ONNX contract validator
+        run: python tools/rlfn/test_validate_model.py
