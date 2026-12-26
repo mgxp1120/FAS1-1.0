@@ -82,17 +82,10 @@ bool RunD3DInteropSelfTest() {
     textureDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     textureDesc.SampleDesc.Count = 1;
     textureDesc.Usage = D3D11_USAGE_DEFAULT;
-    // This selftest only renders in D3D11 and reads/copies in D3D12.
-    // Keep the shared texture to the portable SRV/RTV bind combination;
-    // UAV binding is not required here and can make shared-resource
-    // creation fail on otherwise valid WDDM adapters.
-    textureDesc.BindFlags =
-        D3D11_BIND_SHADER_RESOURCE |
-        D3D11_BIND_RENDER_TARGET;
-    // This bridge uses a shared D3D11/D3D12 fence for ownership handoff.
-    // Do not set SHARED_KEYEDMUTEX: D3D12 cannot directly acquire/release
-    // IDXGIKeyedMutex, and resources carrying that flag require every
-    // participating device to use AcquireSync/ReleaseSync.
+    // The resource crossing the API boundary is read-only from D3D12.
+    // Keep it to an SRV binding; render into a separate D3D11-only texture
+    // and copy into this NT-shared texture before signaling the fence.
+    textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
     winrt::com_ptr<ID3D11Texture2D> texture11;
@@ -103,10 +96,21 @@ bool RunD3DInteropSelfTest() {
         return false;
     }
 
-    winrt::com_ptr<ID3D11RenderTargetView> rtv11;
-    hr = device11->CreateRenderTargetView(texture11.get(), nullptr, rtv11.put());
+    D3D11_TEXTURE2D_DESC producerDesc = textureDesc;
+    producerDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    producerDesc.MiscFlags = 0;
+    winrt::com_ptr<ID3D11Texture2D> producerTexture11;
+    hr = device11->CreateTexture2D(&producerDesc, nullptr, producerTexture11.put());
     if (FAILED(hr)) {
-        LogError("D3D11/D3D12 interop selftest failed to create the D3D11 RTV: " +
+        LogError("D3D11/D3D12 interop selftest failed to create the D3D11 producer texture: " +
+                 FormatHResult(hr));
+        return false;
+    }
+
+    winrt::com_ptr<ID3D11RenderTargetView> rtv11;
+    hr = device11->CreateRenderTargetView(producerTexture11.get(), nullptr, rtv11.put());
+    if (FAILED(hr)) {
+        LogError("D3D11/D3D12 interop selftest failed to create the D3D11 producer RTV: " +
                  FormatHResult(hr));
         return false;
     }
@@ -190,9 +194,11 @@ bool RunD3DInteropSelfTest() {
         return false;
     }
 
-    // Write a known color through D3D11 before handing the shared texture to D3D12.
+    // Render into a regular D3D11 texture, then copy into the minimal
+    // SRV-only shared texture before handing it to D3D12.
     constexpr FLOAT clearColor[4] = { 0.25f, 0.50f, 0.75f, 1.0f };
     context11->ClearRenderTargetView(rtv11.get(), clearColor);
+    context11->CopyResource(texture11.get(), producerTexture11.get());
     hr = context11_4->Signal(fence11.get(), 1);
     if (FAILED(hr)) {
         LogError("D3D11/D3D12 interop selftest failed to signal from D3D11: " +
