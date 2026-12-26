@@ -135,6 +135,48 @@ std::wstring GetRlfnModelPath() {
     return executablePath;
 }
 
+bool CheckRlfnTensorParity(
+    const std::vector<float>& reference,
+    const std::vector<float>& actual,
+    const char* stage) {
+    if (reference.empty() || reference.size() != actual.size()) {
+        ars1::LogError(std::string(stage) + " parity check failed: tensor sizes differ.");
+        return false;
+    }
+
+    double maxAbsError = 0.0;
+    double totalAbsError = 0.0;
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        if (!std::isfinite(reference[i]) || !std::isfinite(actual[i])) {
+            ars1::LogError(std::string(stage) + " parity check failed: non-finite tensor value.");
+            return false;
+        }
+        const double delta = std::fabs(
+            static_cast<double>(reference[i]) - static_cast<double>(actual[i]));
+        maxAbsError = std::max(maxAbsError, delta);
+        totalAbsError += delta;
+    }
+
+    const double meanAbsError =
+        totalAbsError / static_cast<double>(reference.size());
+    char report[192]{};
+    std::snprintf(
+        report, sizeof(report),
+        "%s parity: max abs error %.6f, mean abs error %.6f (0..255 scale).",
+        stage, maxAbsError, meanAbsError);
+
+    // DirectML may use different fused kernels, but large deviations indicate
+    // a layout, synchronization, or external-buffer binding error.
+    constexpr double kMaxAbsTolerance = 2.0;
+    constexpr double kMeanAbsTolerance = 0.10;
+    if (maxAbsError > kMaxAbsTolerance || meanAbsError > kMeanAbsTolerance) {
+        ars1::LogError(report);
+        return false;
+    }
+    ars1::LogInfo(report);
+    return true;
+}
+
 void EnableDpiAwareness() {
     using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
     HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
@@ -296,14 +338,34 @@ int main(int argc, char** argv) {
         if (!runtime.Initialize(rlfnSelfTestModel, rlfnSelfTestProvider, d3d11Device)) {
             return 1;
         }
+
+        std::vector<float> dmlCpuReference;
         if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML) {
             constexpr uint32_t dmlWidth = 32;
             constexpr uint32_t dmlHeight = 48;
             std::vector<float> dmlInput(
                 static_cast<std::size_t>(dmlWidth) * dmlHeight * 3u);
             for (std::size_t i = 0; i < dmlInput.size(); ++i) {
-                dmlInput[i] = static_cast<float>((i * 29u) % 256u);
+                dmlInput[i] = static_cast<float>((i * 37u) % 256u);
             }
+
+            // Produce a CPU reference from the exact same input so the
+            // external D3D12 OrtValue path is checked for numerical parity,
+            // not just tensor dimensions and finite values.
+            ars1::RlfnRuntime cpuReference;
+            if (!cpuReference.Initialize(
+                    rlfnSelfTestModel, ars1::RlfnExecutionProvider::Cpu)) {
+                ars1::LogError("Could not initialize CPU reference session for DirectML parity.");
+                return 1;
+            }
+            std::string referenceError;
+            if (!cpuReference.Run(
+                    dmlInput.data(), dmlWidth, dmlHeight,
+                    dmlCpuReference, referenceError)) {
+                ars1::LogError("CPU reference inference failed: " + referenceError);
+                return 1;
+            }
+
             std::vector<float> dmlOutput;
             std::string dmlError;
             if (!runtime.RunD3D12Buffers(
@@ -318,6 +380,10 @@ int main(int argc, char** argv) {
                 !std::all_of(dmlOutput.begin(), dmlOutput.end(),
                     [](float value) { return std::isfinite(value); })) {
                 ars1::LogError("DML external D3D12 tensor-buffer test returned invalid output.");
+                return 1;
+            }
+            if (!CheckRlfnTensorParity(
+                    dmlCpuReference, dmlOutput, "DML external D3D12 tensor-buffer")) {
                 return 1;
             }
             ars1::LogInfo("DML external D3D12 tensor-buffer test PASS.");
@@ -384,6 +450,13 @@ int main(int argc, char** argv) {
                 !std::all_of(output.begin(), output.end(),
                     [](float value) { return std::isfinite(value); })) {
                 ars1::LogError("RLFN worker returned an invalid x4 output tensor.");
+                worker.Stop();
+                return 1;
+            }
+            if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML &&
+                testIndex == 0 &&
+                !CheckRlfnTensorParity(
+                    dmlCpuReference, output, "DirectML worker")) {
                 worker.Stop();
                 return 1;
             }
