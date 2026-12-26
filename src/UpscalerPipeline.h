@@ -45,6 +45,7 @@ public:
 
     bool Initialize(ID3D11Device* device, ID3D11SamplerState* linearClampSampler);
     bool InitializeRlfn(const std::wstring& modelPath, RlfnExecutionProvider provider);
+    double GetRlfnOutputAgeMs() const noexcept;
     void Shutdown();
 
     bool RenderFrame(
