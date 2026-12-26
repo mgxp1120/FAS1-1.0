@@ -8,6 +8,23 @@ from pathlib import Path
 
 import torch
 
+class FAS1RangeAdapter(torch.nn.Module):
+    """Expose FAS1's byte-scale tensor contract around ByteDance's normalized model."""
+
+    def __init__(self, network: torch.nn.Module, scale: int) -> None:
+        super().__init__()
+        self.network = network
+        self.scale_factor = int(scale)
+
+    def forward(self, image_255: torch.Tensor) -> torch.Tensor:
+        # ByteDance's official test helper uint2tensor4() divides RGB pixels
+        # by 255 before inference. Keep FAS1's existing 0..255 host contract,
+        # but reproduce that normalization inside the exported ONNX graph.
+        image_01 = image_255 / 255.0
+        output_01 = self.network(image_01)
+        return output_01 * 255.0
+
+
 
 def load_checkpoint(path: Path):
     """Load a weights-only checkpoint; never unpickle arbitrary Python objects."""
@@ -155,7 +172,10 @@ def main() -> int:
     for parameter in model.parameters():
         parameter.requires_grad_(False)
 
-    # The official NTIRE test path feeds RGB tensors multiplied by 255.
+    # FAS1 supplies float RGB tensors in the 0..255 range. The adapter
+    # reproduces the official ByteDance preprocessing (divide by 255) and
+    # rescales the model output to 0..255 for the native renderer.
+    export_model = FAS1RangeAdapter(model, scale).eval()
     generator = torch.Generator(device="cpu").manual_seed(2026)
     dummy = torch.rand(
         1, 3, args.height, args.width, generator=generator, dtype=torch.float32
@@ -165,7 +185,7 @@ def main() -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     with torch.inference_mode():
         torch.onnx.export(
-            model,
+            export_model,
             dummy,
             str(output),
             export_params=True,
@@ -188,12 +208,19 @@ def main() -> int:
         "ars1.scale": str(scale),
         "ars1.architecture": architecture,
         "ars1.publisher": "ByteDance",
+        "ars1.input_range": "0..255",
+        "ars1.network_input_range": "0..1",
+        "ars1.output_range": "0..255",
+        "ars1.preprocessing": "RGB / 255 before the official network",
     })
     onnx.save(graph, str(output))
 
-    verify_onnx(model, output, dummy, args.verify_runtime, args.rtol, args.atol)
+    verify_onnx(export_model, output, dummy, args.verify_runtime, args.rtol, args.atol)
     print(f"Exported: {output}")
-    print(f"Contract: NCHW float32 RGB, input range 0..255, spatial scale {scale}x.")
+    print(
+        f"Contract: NCHW float32 RGB; external input/output 0..255; "
+        f"network input normalized to 0..1; spatial scale {scale}x."
+    )
     if args.verify_runtime:
         print(f"Parity tolerances: rtol={args.rtol:g}, atol={args.atol:g} (0..255 pixel units).")
     return 0
