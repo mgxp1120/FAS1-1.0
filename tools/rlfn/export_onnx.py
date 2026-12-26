@@ -71,8 +71,9 @@ def verify_onnx(
         [output_name], {input_name: dummy.cpu().numpy()}
     )[0]
 
+    scale = int(model.scale_factor)
     expected_shape = (
-        dummy.shape[0], 3, dummy.shape[2] * 4, dummy.shape[3] * 4
+        dummy.shape[0], 3, dummy.shape[2] * scale, dummy.shape[3] * scale
     )
     if tuple(torch_output.shape) != expected_shape:
         raise RuntimeError(
@@ -100,7 +101,8 @@ def verify_onnx(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Export and validate pretrained RLFN x4 to ONNX")
+    parser = argparse.ArgumentParser(description="Export and validate a pretrained ByteDance RLFN model to ONNX")
+    parser.add_argument("--variant", choices=("ntire-x4", "rlfn-s-x2"), default="ntire-x4")
     parser.add_argument("--rlfn-root", required=True, type=Path)
     parser.add_argument("--weights", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=Path("rlfn_ntire_x4.onnx"))
@@ -118,8 +120,9 @@ def main() -> int:
     args = parser.parse_args()
 
     root, weights = args.rlfn_root.resolve(), args.weights.resolve()
-    if not (root / "model" / "rlfn_ntire.py").is_file():
-        parser.error(f"RLFN source not found under {root}")
+    model_file = "rlfn_ntire.py" if args.variant == "ntire-x4" else "rlfn_s.py"
+    if not (root / "model" / model_file).is_file():
+        parser.error(f"RLFN source file model/{model_file} not found under {root}")
     if not weights.is_file():
         parser.error(f"Checkpoint not found: {weights}")
     if args.height < 16 or args.width < 16:
@@ -128,9 +131,17 @@ def main() -> int:
         parser.error("Parity tolerances must be non-negative")
 
     sys.path.insert(0, str(root))
-    from model.rlfn_ntire import RLFN_Prune
-
-    model = RLFN_Prune(in_channels=3, out_channels=3, upscale=4)
+    if args.variant == "ntire-x4":
+        from model.rlfn_ntire import RLFN_Prune
+        model = RLFN_Prune(in_channels=3, out_channels=3, upscale=4)
+        scale = 4
+        architecture = "RLFN_Prune"
+    else:
+        from model.rlfn_s import RLFN_S
+        model = RLFN_S(in_channels=3, out_channels=3, upscale=2)
+        scale = 2
+        architecture = "RLFN_S"
+    model.scale_factor = scale
     state = load_checkpoint(weights)
     try:
         model.load_state_dict(state, strict=True)
@@ -169,9 +180,20 @@ def main() -> int:
             dynamo=False,
         )
 
+    # Store the spatial scale and architecture in ONNX metadata so the native
+    # runtime never has to infer scale from a filename.
+    import onnx
+    graph = onnx.load(str(output))
+    onnx.helper.set_model_props(graph, {
+        "ars1.scale": str(scale),
+        "ars1.architecture": architecture,
+        "ars1.publisher": "ByteDance",
+    })
+    onnx.save(graph, str(output))
+
     verify_onnx(model, output, dummy, args.verify_runtime, args.rtol, args.atol)
     print(f"Exported: {output}")
-    print("Contract: NCHW float32 RGB, input range 0..255, spatial scale 4x.")
+    print(f"Contract: NCHW float32 RGB, input range 0..255, spatial scale {scale}x.")
     if args.verify_runtime:
         print(f"Parity tolerances: rtol={args.rtol:g}, atol={args.atol:g} (0..255 pixel units).")
     return 0
