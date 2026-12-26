@@ -139,6 +139,12 @@ void StartEngine() {
         return;
     }
 
+    const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
+    if (mode == 2) {
+        SetStatus(L"RLFN AI ainda não está disponível: o modelo ONNX e o backend GPU estão em integração. Selecione Quality (FSR 1) ou Performance.");
+        return;
+    }
+
     const DWORD launcherPid = ::GetCurrentProcessId();
     g_stopEventName = L"Local\\FAS1_Stop_" + std::to_wstring(launcherPid);
     g_stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, g_stopEventName.c_str());
@@ -147,11 +153,6 @@ void StartEngine() {
         return;
     }
 
-    const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
-    if (mode == 2) {
-        SetStatus(L"RLFN AI ainda não está disponível: o modelo ONNX e o backend GPU estão em integração. Selecione Quality (FSR 1) ou Performance.");
-        return;
-    }
     const wchar_t* modeArg = (mode == 1) ? L"performance" : L"quality";
     std::wostringstream sharpnessArg;
     sharpnessArg << std::fixed << std::setprecision(2) << sharpness;
