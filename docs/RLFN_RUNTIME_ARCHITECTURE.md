@@ -96,11 +96,14 @@ https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
 
 ## Implemented diagnostic bridge (not the final real-time path)
 
-The current diagnostic implementation is D3D11 readback -> CPU NCHW tensor ->
-ONNX Runtime DirectML -> CPU output tensor -> RGBA conversion -> D3D11 upload.
-It proves that the native session and frame conversion can be connected, but it
+The current diagnostic implementation first downsamples the capture on the
+D3D11 GPU to approximately one quarter of the target viewport dimensions, then
+uses D3D11 readback -> CPU NCHW tensor -> ONNX Runtime DirectML -> CPU output
+tensor -> RGBA conversion -> D3D11 upload. For a 1080p target, RLFN receives
+about 480x270 and returns 1920x1080. This lowers inference work and memory, but
+also discards some captured source detail before reconstruction. The path still
 introduces synchronous readback, upload, conversion, and synchronization on
-every frame. Full-frame input is capped at 1 megapixel to limit allocations.
+every frame. Model input is capped at 1 megapixel.
 The command-line engine requires an explicit `--experimental-rlfn` flag and the
 launcher refuses to start this path. It must not be treated as a playable or
 performance-validated upscaler.
