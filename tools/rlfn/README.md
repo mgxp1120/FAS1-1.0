@@ -2,9 +2,11 @@
 
 This folder prepares and validates the official ByteDance RLFN NTIRE x4 model.
 FAS1 now contains a native ONNX Runtime C++ session and a diagnostic D3D11 frame
-bridge. The bridge deliberately still uses CPU staging readback/upload to validate
-correctness; sharing the D3D12 context is groundwork, not yet zero-copy tensor
-interop. It is not the final high-performance game path and is not released
+bridge. The game-renderer bridge deliberately still uses CPU staging readback/upload;
+the external-buffer test currently uses CPU upload/readback too. These tests
+validate DML resource binding and cross-API sharing separately, but the actual
+GPU preprocessing -> DML tensor -> shared output texture path is not integrated
+yet. It is not the final high-performance game path and is not released
 through the launcher yet.
 
 ## 1. Obtain the upstream model
@@ -125,9 +127,10 @@ post-processing and presentation, so it is not the game's final FPS.
 
 The C++ engine now links the pinned ONNX Runtime DirectML package, creates a
 D3D12 device and compute queue on the same DXGI adapter as the existing D3D11
-renderer, and initializes ONNX Runtime through the DML1 API. The model is loaded
-once and a native inference smoke test is available. A separate selftest opens a
-D3D11 shared texture in D3D12 and verifies cross-API fence handoff. The diagnostic frame
+renderer, and initializes ONNX Runtime through the DML1 API. The optional
+DirectML smoke test also wraps caller-owned D3D12 input/output buffers as DML
+OrtValues using `CreateGPUAllocationFromD3DResource`. A separate selftest opens
+a D3D11 shared texture in D3D12 and verifies cross-API fence handoff. The diagnostic frame
 path uses a D3D11 bilinear pass to reduce the captured frame to roughly one
 quarter of the target viewport, reads that smaller texture into a staging
 texture, and converts RGBA to NCHW RGB. A bounded single-flight worker runs the
