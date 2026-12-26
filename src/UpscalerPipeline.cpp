@@ -639,14 +639,11 @@ bool UpscalerPipeline::RunRlfnInference(
             std::to_string(targetWidth) + "x" + std::to_string(targetHeight) + ".");
     }
 
-    if (!RunBilinearPass(context, inputSrv, m_rlfnInputUav.get(), aiWidth, aiHeight)) {
-        error = "D3D11 pre-downscale pass for RLFN failed.";
-        return m_hasRlfnOutput;
-    }
-
-    // Poll completed readbacks without waiting for the GPU. Only submit one
-    // frame when the inference worker is ready; old captures are dropped.
+    // Poll event queries without waiting. If multiple readbacks completed
+    // while the inference worker was busy, keep the newest one and discard
+    // older captures instead of feeding stale frames into the model.
     if (m_rlfnWorker.CanAcceptInput()) {
+        RlfnReadbackSlot* newestReady = nullptr;
         for (auto& slot : m_rlfnReadbackSlots) {
             if (!slot.pending || !slot.completionQuery || !slot.stagingTexture) {
                 continue;
@@ -664,7 +661,12 @@ bool UpscalerPipeline::RunRlfnInference(
                 slot.pending = false;
                 continue;
             }
+            if (!newestReady || slot.sequence > newestReady->sequence) {
+                newestReady = &slot;
+            }
+        }
 
+        if (newestReady) {
             const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
             try {
                 if (m_rlfnInput.size() != planeSize * 3u) {
@@ -672,16 +674,24 @@ bool UpscalerPipeline::RunRlfnInference(
                 }
             } catch (const std::bad_alloc&) {
                 error = "Not enough system memory to prepare the RLFN input tensor.";
-                slot.pending = false;
+                for (auto& slot : m_rlfnReadbackSlots) {
+                    if (slot.pending && slot.sequence <= newestReady->sequence) {
+                        slot.pending = false;
+                    }
+                }
                 return m_hasRlfnOutput;
             }
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
             const HRESULT mapHr = context->Map(
-                slot.stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped);
+                newestReady->stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped);
             if (FAILED(mapHr) || !mapped.pData) {
                 error = "Could not map completed RLFN readback texture: " + FormatHResult(mapHr);
-                slot.pending = false;
+                for (auto& slot : m_rlfnReadbackSlots) {
+                    if (slot.pending && slot.sequence <= newestReady->sequence) {
+                        slot.pending = false;
+                    }
+                }
                 return m_hasRlfnOutput;
             }
 
@@ -696,25 +706,34 @@ bool UpscalerPipeline::RunRlfnInference(
                     m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset + 2u]);
                 }
             }
-            context->Unmap(slot.stagingTexture.get(), 0);
-            slot.pending = false;
+            context->Unmap(newestReady->stagingTexture.get(), 0);
+            const uint64_t consumedSequence = newestReady->sequence;
+            for (auto& slot : m_rlfnReadbackSlots) {
+                if (slot.pending && slot.sequence <= consumedSequence) {
+                    slot.pending = false;
+                }
+            }
 
             if (!m_rlfnWorker.Submit(m_rlfnInput, aiWidth, aiHeight)) {
-                error = "RLFN worker did not accept the completed asynchronous readback.";
+                error = "RLFN worker did not accept the newest completed asynchronous readback.";
             }
-            break;
         }
     }
 
-    // Queue another reduced frame only if inference is idle. The event query
-    // makes the following Map non-blocking in a later render iteration.
+    // Avoid running the pre-downscale shader when no readback slot is free or
+    // while the AI worker is busy. This saves GPU work on frames we will drop.
     if (m_rlfnWorker.CanAcceptInput()) {
         auto freeSlot = std::find_if(
             m_rlfnReadbackSlots.begin(), m_rlfnReadbackSlots.end(),
             [](const RlfnReadbackSlot& slot) { return !slot.pending; });
         if (freeSlot != m_rlfnReadbackSlots.end()) {
+            if (!RunBilinearPass(context, inputSrv, m_rlfnInputUav.get(), aiWidth, aiHeight)) {
+                error = "D3D11 pre-downscale pass for RLFN failed.";
+                return m_hasRlfnOutput;
+            }
             context->CopyResource(freeSlot->stagingTexture.get(), m_rlfnInputTex.get());
             context->End(freeSlot->completionQuery.get());
+            freeSlot->sequence = ++m_rlfnReadbackSequence;
             freeSlot->pending = true;
         }
     }
