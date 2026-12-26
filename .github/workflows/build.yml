@@ -22,7 +22,7 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: Run shader selftest
-        run: .\\build\\Release\\ARS1.exe --selftest
+        run: .\build\Release\ARS1.exe --selftest
 
       - name: Upload ARS1.exe artifact
         uses: actions/upload-artifact@v4
