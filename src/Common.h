@@ -39,6 +39,7 @@ struct AppConfig {
 struct FrameTimings {
     double smaaMs = 0.0;
     double easuMs = 0.0;
+    double aiMs = 0.0;
     double rcasMs = 0.0;
     double totalGpuMs = 0.0;
     double outputFps = 0.0;
