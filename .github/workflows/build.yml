@@ -43,14 +43,23 @@ jobs:
       - name: Build Release
         run: cmake --build build --config Release --parallel
 
+      - name: Stage validated RLFN model beside the executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/Release/models | Out-Null
+          Copy-Item build/models/rlfn_ntire_x4.onnx build/Release/models/rlfn_ntire_x4.onnx
+
       - name: Run shader selftest
         run: .\build\Release\ARS1.exe --selftest
 
-      - name: Upload ARS1.exe artifact
+      - name: Run native RLFN ONNX Runtime CPU smoke test
+        run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider cpu
+
+      - name: Upload FAS1 runtime bundle
         uses: actions/upload-artifact@v4
         with:
-          name: ARS1-win-x64
-          path: build/Release/ARS1.exe
+          name: FAS1-win-x64-rlfn-runtime
+          path: build/Release/**
           if-no-files-found: error
 
   validate-rlfn-tools:
