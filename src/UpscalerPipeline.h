@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <winrt/base.h>
 #include <cstdint>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -120,21 +121,24 @@ private:
     uint32_t m_workingWidth = 0;
     uint32_t m_workingHeight = 0;
 
-    // RLFN uses an explicit CPU staging bridge for the first DirectML integration.
-    // It is intentionally visible in timings; no hidden FSR fallback is performed.
+    struct RlfnReadbackSlot {
+        winrt::com_ptr<ID3D11Texture2D> stagingTexture;
+        winrt::com_ptr<ID3D11Query> completionQuery;
+        bool pending = false;
+    };
+
+    // RLFN uses a small asynchronous readback ring. Event queries prevent the
+    // render thread from blocking on Map while the GPU is still producing data.
     RlfnRuntime m_rlfnRuntime;
     RlfnWorker m_rlfnWorker;
     winrt::com_ptr<ID3D11Texture2D> m_rlfnInputTex;
     winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnInputSrv;
     winrt::com_ptr<ID3D11UnorderedAccessView> m_rlfnInputUav;
-    winrt::com_ptr<ID3D11Texture2D> m_rlfnStagingTex;
+    std::array<RlfnReadbackSlot, 2> m_rlfnReadbackSlots;
     winrt::com_ptr<ID3D11Texture2D> m_rlfnOutputTex;
     winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnOutputSrv;
     uint32_t m_rlfnInputWidth = 0;
     uint32_t m_rlfnInputHeight = 0;
-    uint32_t m_rlfnStagingWidth = 0;
-    uint32_t m_rlfnStagingHeight = 0;
-    DXGI_FORMAT m_rlfnStagingFormat = DXGI_FORMAT_UNKNOWN;
     uint32_t m_rlfnOutputWidth = 0;
     uint32_t m_rlfnOutputHeight = 0;
     bool m_hasRlfnOutput = false;
