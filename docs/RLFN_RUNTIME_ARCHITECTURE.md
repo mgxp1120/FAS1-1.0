@@ -1,17 +1,17 @@
 # RLFN real-time backend: integration design
 
-Status: design decision for the next implementation stage. This document does
-not claim that the RLFN backend is integrated or that real-time performance
+Status: partial native integration exists for diagnostics. This document does
+not claim that the RLFN path is release-ready or that real-time performance
 has been demonstrated.
 
 ## Current FAS1 path
 
 The current capture path supplies an ID3D11ShaderResourceView from
-Windows.Graphics.Capture. UpscalerPipeline::RenderFrame runs the FSR EASU or
-Bilinear compute shader, optionally runs RCAS, then presents a D3D11 texture.
-The IUpscalerBackend interface exists, but the render path still selects the
-built-in shaders directly. The launcher currently exposes only FSR Quality
-and Bilinear Performance.
+Windows.Graphics.Capture. UpscalerPipeline::RenderFrame runs FSR EASU or Bilinear, optionally runs RCAS,
+then presents a D3D11 texture. A diagnostic RLFN branch now exists: it reads
+back the captured texture, invokes a resident ONNX Runtime session, uploads the
+x4 output, and uses the existing bilinear pass for presentation. The launcher
+still blocks RLFN game launch until the high-performance path is validated.
 
 RLFN cannot be dropped into an HLSL compute-shader slot. It is a convolutional
 neural network exported as an ONNX graph and needs an inference runtime.
@@ -94,28 +94,35 @@ https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
   provider-management capabilities. Keep the runtime provider behind an
   interface so that this choice can evolve.
 
-## Deliberately not used for the final real-time path
+## Implemented diagnostic bridge (not the final real-time path)
 
-A CPU staging implementation (D3D11 readback -> CPU tensor -> DirectML -> CPU
-output -> D3D11 upload) can prove correctness, but it introduces a readback,
-upload, format conversion, and synchronization round-trip on every frame.
-It may be useful as a temporary diagnostic mode, not as the target architecture
-for game upscaling.
+The current diagnostic implementation is D3D11 readback -> CPU NCHW tensor ->
+ONNX Runtime DirectML -> CPU output tensor -> RGBA conversion -> D3D11 upload.
+It proves that the native session and frame conversion can be connected, but it
+introduces synchronous readback, upload, conversion, and synchronization on
+every frame. Full-frame input is capped at 1 megapixel to limit allocations.
+The command-line engine requires an explicit `--experimental-rlfn` flag and the
+launcher refuses to start this path. It must not be treated as a playable or
+performance-validated upscaler.
 
 ## Acceptance gates before exposing RLFN in the launcher
 
-1. Export the official checkpoint and pass ONNX graph validation.
-2. Compare PyTorch and ONNX Runtime outputs on multiple dimensions and image
-   patterns.
-3. Validate the shared-resource path with a small synthetic tensor/image
-   before connecting it to WGC capture.
-4. Verify adapter identity: the D3D11 and D3D12 resources must refer to the
+1. Export the official checkpoint and pass ONNX graph validation. (Done in CI.)
+2. Compare PyTorch and ONNX Runtime outputs on multiple dimensions. (Done for
+   CPU ONNX Runtime; DirectML parity still needs a target-GPU check.)
+3. Pass native C++ ONNX Runtime smoke tests against the official model at
+   multiple dynamic input sizes. (Being checked in Windows CI.)
+4. Replace the diagnostic CPU staging bridge with validated GPU-resident
+   D3D11/D3D12 sharing and explicit synchronization.
+5. Verify adapter identity: the D3D11 and D3D12 resources must refer to the
    intended GPU, not silently route inference to another adapter.
-5. Measure inference, transfer, preprocessing, postprocessing, and end-to-end
+6. Validate tiling, activation/output memory, and seams against full-frame
+   inference before enabling larger game resolutions.
+7. Measure inference, transfer, preprocessing, postprocessing, and end-to-end
    frame latency separately on the RX 560.
-6. Test static and moving scenes for seams, sharpening artifacts, and
+8. Test static and moving scenes for seams, sharpening artifacts, and
    frame-to-frame instability.
-7. Enable the RLFN launcher option only after initialization, fallback, and
+9. Enable the RLFN launcher option only after initialization, fallback, and
    failure handling work in a release build.
 
 The feature must not be advertised as 60 FPS until end-to-end tests on the
