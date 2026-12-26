@@ -6,6 +6,8 @@
 #include <d3d11.h>
 #include <winrt/base.h>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace ars1 {
 
