@@ -1,8 +1,11 @@
 #include "RlfnRuntime.h"
 #include "Common.h"
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 
 #ifdef ARS1_HAS_ONNXRUNTIME
 #include <dml_provider_factory.h>
@@ -144,7 +147,13 @@ bool RlfnRuntime::Run(
         return false;
     }
 
-    const uint64_t inputCount64 = static_cast<uint64_t>(width) * height * 3u;
+    constexpr uint64_t kMaxInputPixels = 1024ull * 1024ull;
+    const uint64_t inputPixels = static_cast<uint64_t>(width) * height;
+    if (inputPixels > kMaxInputPixels) {
+        error = "RLFN full-frame inference is currently limited to 1 megapixel; tiled inference is still being developed.";
+        return false;
+    }
+    const uint64_t inputCount64 = inputPixels * 3u;
     const uint64_t outputWidth = static_cast<uint64_t>(width) * 4u;
     const uint64_t outputHeight = static_cast<uint64_t>(height) * 4u;
     const uint64_t outputCount64 = outputWidth * outputHeight * 3u;
