@@ -1209,33 +1209,37 @@ int main(int argc, char** argv) {
         const HWND fg = ::GetForegroundWindow();
         if (!fg || ::GetAncestor(fg, GA_ROOTOWNER) != target.hwnd || ::IsIconic(target.hwnd)) {
             if (shown) { outputWindow.Hide(); cursor.Release(); shown = false; }
-        } else if (lastSrv) {
+        } else {
+            // Run the capture watchdog even before the first image arrives.
+            // Otherwise a frame-pool stall during startup could never recover.
             if (!redraw) {
                 (void)capture.RecoverIfStalled(std::chrono::milliseconds(1500));
             }
-            if (!shown) { outputWindow.Show(); shown = true; redraw = true; }
-            if (config.captureCursor && cursor.Update(target.hwnd)) redraw = true;
-            if (redraw) {
-                const ars1::ViewportRect dstVp = outputWindow.ComputeViewportRect(
-                    lastW, lastH, config.keepAspectRatio);
-                if (!warned && lastW >= static_cast<uint32_t>(dstVp.width)) {
-                    ars1::LogInfo("AVISO: o jogo ja esta no tamanho da tela, nao ha upscaling. "
-                                  "Use modo janela em resolucao menor.");
-                    warned = true;
-                }
-                if (pipeline.RenderFrame(d3d.GetContext(), lastSrv, lastW, lastH,
-                        d3d.GetBackBufferRtv(), d3d.GetSwapChainWidth(), d3d.GetSwapChainHeight(),
-                        dstVp, config, timings)) {
-                    if (timings.aiFrameProduced) {
-                        ++aiFramesInWindow;
+            if (lastSrv) {
+                if (!shown) { outputWindow.Show(); shown = true; redraw = true; }
+                if (config.captureCursor && cursor.Update(target.hwnd)) redraw = true;
+                if (redraw) {
+                    const ars1::ViewportRect dstVp = outputWindow.ComputeViewportRect(
+                        lastW, lastH, config.keepAspectRatio);
+                    if (!warned && lastW >= static_cast<uint32_t>(dstVp.width)) {
+                        ars1::LogInfo("AVISO: o jogo ja esta no tamanho da tela, nao ha upscaling. "
+                                      "Use modo janela em resolucao menor.");
+                        warned = true;
                     }
-                    cursor.Draw(d3d.GetContext(), d3d.GetBackBufferRtv(), d3d.GetLinearClampSampler(), dstVp);
-                    const HRESULT hr = d3d.Present(config.useVSync);
-                    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-                        ars1::LogError("D3D11 device lost during Present: " + ars1::FormatHResult(hr));
-                        break;
+                    if (pipeline.RenderFrame(d3d.GetContext(), lastSrv, lastW, lastH,
+                            d3d.GetBackBufferRtv(), d3d.GetSwapChainWidth(), d3d.GetSwapChainHeight(),
+                            dstVp, config, timings)) {
+                        if (timings.aiFrameProduced) {
+                            ++aiFramesInWindow;
+                        }
+                        cursor.Draw(d3d.GetContext(), d3d.GetBackBufferRtv(), d3d.GetLinearClampSampler(), dstVp);
+                        const HRESULT hr = d3d.Present(config.useVSync);
+                        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+                            ars1::LogError("D3D11 device lost during Present: " + ars1::FormatHResult(hr));
+                            break;
+                        }
+                        ++framesInWindow;
                     }
-                    ++framesInWindow;
                 }
             }
         }
