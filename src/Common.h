@@ -22,6 +22,7 @@ inline constexpr UINT kHotkeyOverlayKey  = 'O';
 enum class UpscaleMode : uint32_t {
     Quality = 0,     // FSR 1 (EASU + RCAS) - default
     Performance = 1, // Bilinear + RCAS
+    Rlfn = 2,        // RLFN x4 AI super-resolution (runtime integration in progress)
 };
 
 struct AppConfig {
