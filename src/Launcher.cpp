@@ -141,8 +141,15 @@ void StartEngine() {
 
     const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
     if (mode == 2) {
-        SetStatus(L"RLFN x4 ainda está em validação de desempenho e estabilidade. Não está liberado para jogos nesta versão.");
-        return;
+        const int answer = ::MessageBoxW(
+            g_window,
+            L"RLFN x4 está disponível em modo experimental. Ele usa DirectML e ainda precisa ser validado em uma GPU física; o desempenho pode variar bastante. Durante a primeira inferência, o FSR será usado temporariamente como fallback.\n\nDeseja iniciar o teste?",
+            L"FAS1 - RLFN experimental",
+            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
+        if (answer != IDYES) {
+            SetStatus(L"Teste RLFN cancelado.");
+            return;
+        }
     }
 
     const DWORD launcherPid = ::GetCurrentProcessId();
@@ -161,6 +168,9 @@ void StartEngine() {
         std::to_wstring(reinterpret_cast<uintptr_t>(g_windows[index].hwnd)) + L" --mode " + modeArg +
         L" --sharpness " + sharpnessArg.str() +
         L" --stop-event " + Quote(g_stopEventName);
+    if (mode == 2) {
+        command += L" --experimental-rlfn";
+    }
     if (::SendMessageW(g_aspectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED)
         command += L" --keep-aspect";
     else
@@ -181,7 +191,9 @@ void StartEngine() {
         return;
     }
 
-    SetStatus(L"Inicializando captura e upscaling...");
+    SetStatus(mode == 2
+        ? L"Inicializando RLFN experimental (DirectML)..."
+        : L"Inicializando captura e upscaling...");
     UpdateButtons();
 }
 
@@ -216,12 +228,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MODE)), nullptr, nullptr);
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Quality (FSR 1)"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Performance (Bilinear)"));
-        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN x4) - em integração"));
+        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN x4) - experimental"));
         ::SendMessageW(g_modeCombo, CB_SETCURSEL, 0, 0);
         ::SendMessageW(g_modeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         addLabel(270, 126, 210, L"Nitidez RCAS (0 a 2)");
-        addLabel(24, 226, 472, L"RLFN: modo experimental; liberação após validar desempenho e estabilidade.");
+        addLabel(24, 226, 472, L"RLFN x4: experimental; exige GPU compatível com DirectML.");
         g_sharpnessEdit = ::CreateWindowW(L"EDIT", L"0.40", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             WS_BORDER | ES_AUTOHSCROLL, 270, 150, 100, 26, hwnd,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SHARPNESS)), nullptr, nullptr);
