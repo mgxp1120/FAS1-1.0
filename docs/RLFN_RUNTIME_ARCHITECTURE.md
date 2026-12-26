@@ -220,8 +220,9 @@ thread takes the completed byte buffer and performs the D3D11 texture upload.
 
 The renderer also reports three independent rates: successful presentations,
 new Windows.Graphics.Capture frames, and completed RLFN output frames per
-second. It reports the age of the most recently uploaded AI output and the
-worker time (inference plus CPU output conversion). This avoids treating the
+second. It reports the live age of the most recently uploaded AI output, the
+worker time (inference plus CPU output conversion), CPU readback/preparation
+time, and the D3D11 output-upload call time. This avoids treating the
 presentation loop as AI throughput. Worker smoke tests compare the converted
 RGBA8 pixels to a CPU reference and verify opaque alpha.
 
