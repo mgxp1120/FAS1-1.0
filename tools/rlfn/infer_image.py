@@ -6,10 +6,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 import onnxruntime as ort
-from runtime_utils import create_session
+from runtime_utils import create_session, get_model_scale
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="RLFN x4 ONNX image test")
+    parser = argparse.ArgumentParser(description="RLFN x2/x4 ONNX image test")
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=Path("rlfn_output.png"))
@@ -28,8 +28,9 @@ def main() -> int:
     except RuntimeError as exc:
         parser.error(str(exc))
     input_name = session.get_inputs()[0].name
+    scale = get_model_scale(session)
     output = session.run(None, {input_name: tensor})[0]
-    expected = (1, 3, image.shape[0] * 4, image.shape[1] * 4)
+    expected = (1, 3, image.shape[0] * scale, image.shape[1] * scale)
     if output.shape != expected:
         raise RuntimeError(f"RLFN output shape {output.shape}; expected {expected}")
     if not np.isfinite(output).all():
@@ -41,6 +42,7 @@ def main() -> int:
         raise RuntimeError(f"Could not write output image: {args.output}")
     print(f"Saved: {args.output.resolve()}")
     print(f"Input: {image.shape[1]}x{image.shape[0]} -> output: {result.shape[1]}x{result.shape[0]}")
+    print(f"Scale: x{scale}")
     print(f"Provider: {session.get_providers()}")
     return 0
 
