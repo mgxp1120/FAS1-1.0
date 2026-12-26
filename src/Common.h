@@ -50,7 +50,6 @@ struct FrameTimings {
     double rcasMs = 0.0;
     double totalGpuMs = 0.0;
     double outputFps = 0.0;
-    double aiOutputAgeMs = 0.0;
     bool aiFrameProduced = false;
 };
 
