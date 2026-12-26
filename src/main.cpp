@@ -1088,6 +1088,7 @@ int main(int argc, char** argv) {
     HANDLE waitHandles[1] = { capture.GetFrameEvent() };
     auto fpsWindowStart = std::chrono::steady_clock::now();
     uint64_t framesInWindow = 0;
+    uint64_t captureFramesInWindow = 0;
     ars1::FrameTimings timings{};
     ID3D11ShaderResourceView* lastSrv = nullptr;
     uint32_t lastW = 0, lastH = 0;
@@ -1134,6 +1135,7 @@ int main(int argc, char** argv) {
             lastW = frame.width;
             lastH = frame.height;
             redraw = true;
+            ++captureFramesInWindow;
             capture.ReleaseFrame(frame);
         }
         if (!capture.HasImage()) lastSrv = nullptr;
@@ -1143,6 +1145,9 @@ int main(int argc, char** argv) {
         if (!fg || ::GetAncestor(fg, GA_ROOTOWNER) != target.hwnd || ::IsIconic(target.hwnd)) {
             if (shown) { outputWindow.Hide(); cursor.Release(); shown = false; }
         } else if (lastSrv) {
+            if (!redraw) {
+                (void)capture.RecoverIfStalled(std::chrono::milliseconds(1500));
+            }
             if (!shown) { outputWindow.Show(); shown = true; redraw = true; }
             if (config.captureCursor && cursor.Update(target.hwnd)) redraw = true;
             if (redraw) {
@@ -1173,12 +1178,14 @@ int main(int argc, char** argv) {
             timings.outputFps = static_cast<double>(framesInWindow) / elapsedSec;
             const char* upscaleLabel = config.mode == ars1::UpscaleMode::Quality ? "EASU" :
                 ars1::IsRlfnMode(config.mode) ? "RLFN" : "Bilinear";
-            char statsBuf[160]{};
+            const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
+            char statsBuf[192]{};
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "FPS: %.1f | %s: %.2f ms | AI wall: %.2f ms | RCAS: %.2f ms | GPU total: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | %s: %.2f ms | AI wall: %.2f ms | RCAS: %.2f ms | GPU: %.2f ms",
                 timings.outputFps,
+                captureFps,
                 upscaleLabel,
                 timings.easuMs,
                 timings.aiMs,
@@ -1186,6 +1193,7 @@ int main(int argc, char** argv) {
                 timings.totalGpuMs);
             ars1::LogInfo(statsBuf);
             framesInWindow = 0;
+            captureFramesInWindow = 0;
             fpsWindowStart = now;
         }
     }
