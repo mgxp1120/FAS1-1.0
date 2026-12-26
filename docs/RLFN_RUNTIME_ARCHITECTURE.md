@@ -254,6 +254,15 @@ Present statuses. These distinguish common freeze signatures:
 
 Only successful non-occluded Present calls contribute to Present FPS.
 
+RLFN freshness is measured from the source frame's capture/readback submission
+timestamp, carried through the worker with the inference result. It is not reset
+when inference completes. Results older than 1000 ms are discarded before
+upload, and the live FSR1 fallback keeps using the newest captured game frame.
+The log reports `RLFN stale inference result discarded` with source-frame age.
+This prevents a slow inference that began on a pause/menu frame from replacing
+the live game image seconds later. The worker selftest verifies exact timestamp
+round-trip together with input-buffer recycling.
+
 Pipeline failures emit a rate-limited `RenderFrame failed at ...` diagnostic
 with source and viewport dimensions. This distinguishes resource allocation,
 invalid inputs, the upscale/fallback pass, and RCAS failures without filling
