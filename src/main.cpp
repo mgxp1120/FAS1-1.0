@@ -1248,15 +1248,23 @@ int main(int argc, char** argv) {
                 ars1::IsRlfnMode(config.mode) ? "RLFN" : "Bilinear";
             const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
             const double aiFps = static_cast<double>(aiFramesInWindow) / elapsedSec;
+            const double aiOutputAgeMs = ars1::IsRlfnMode(config.mode)
+                ? pipeline.GetRlfnOutputAgeMs() : -1.0;
+            char aiAgeLabel[32]{};
+            if (aiOutputAgeMs >= 0.0) {
+                std::snprintf(aiAgeLabel, sizeof(aiAgeLabel), "%.0f ms", aiOutputAgeMs);
+            } else {
+                std::snprintf(aiAgeLabel, sizeof(aiAgeLabel), "n/a");
+            }
             char statsBuf[256]{};
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %.0f ms | %s worker: %.1f ms | GPU: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | %s worker: %.1f ms | GPU: %.2f ms",
                 timings.outputFps,
                 captureFps,
                 aiFps,
-                timings.aiOutputAgeMs,
+                aiAgeLabel,
                 upscaleLabel,
                 timings.aiMs,
                 timings.totalGpuMs);
