@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download the official ByteDance RLFN NTIRE x4 checkpoint with integrity checks."""
+"""Download pinned official ByteDance RLFN checkpoints with integrity checks."""
 from __future__ import annotations
 
 import argparse
@@ -11,45 +11,83 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-# GitHub's Git blob object ID and file size from the official upstream repository.
+UPSTREAM_COMMIT = "bccfde91bf8b2de80789ec033a029e6f2a932330"
+CHECKPOINTS = {
+    "ntire-x4": {
+        "filename": "rlfn_ntire_x4.pth",
+        "path": "model_zoo/rlfn_ntire_x4.pth",
+        "size": 1_294_011,
+        "git_blob_sha1": "ca41d817d30da14e9da7f537a0783205be0a46c2",
+        "architecture": "RLFN_Prune",
+        "scale": 4,
+    },
+    "rlfn-s-x2": {
+        "filename": "rlfn_s_x2.pth",
+        "path": "model_zoo/rlfn_s_x2.pth",
+        "size": 1_855_005,
+        "git_blob_sha1": "613df59008a69e9c9522943a1d50d3cc55481db8",
+        "architecture": "RLFN_S",
+        "scale": 2,
+    },
+}
+DEFAULT_VARIANT = "ntire-x4"
+# Backwards-compatible aliases used by existing tests and external scripts.
 CHECKPOINT_URL = (
-    "https://raw.githubusercontent.com/bytedance/RLFN/bccfde91bf8b2de80789ec033a029e6f2a932330/"
-    "model_zoo/rlfn_ntire_x4.pth"
+    f"https://raw.githubusercontent.com/bytedance/RLFN/{UPSTREAM_COMMIT}/"
+    f"{CHECKPOINTS[DEFAULT_VARIANT]['path']}"
 )
-EXPECTED_GIT_BLOB_SHA1 = "ca41d817d30da14e9da7f537a0783205be0a46c2"
-EXPECTED_SIZE = 1_294_011
+EXPECTED_GIT_BLOB_SHA1 = CHECKPOINTS[DEFAULT_VARIANT]["git_blob_sha1"]
+EXPECTED_SIZE = CHECKPOINTS[DEFAULT_VARIANT]["size"]
+
+
+def checkpoint_info(variant: str) -> dict:
+    try:
+        return CHECKPOINTS[variant]
+    except KeyError as exc:
+        raise ValueError(f"Unknown RLFN checkpoint variant: {variant}") from exc
+
+
+def checkpoint_url(variant: str) -> str:
+    info = checkpoint_info(variant)
+    return (
+        f"https://raw.githubusercontent.com/bytedance/RLFN/{UPSTREAM_COMMIT}/"
+        f"{info['path']}"
+    )
 
 
 def git_blob_sha1(data: bytes) -> str:
-    header = f"blob {len(data)}\0".encode("ascii")
+    header = f"blob {len(data)}\\0".encode("ascii")
     return hashlib.sha1(header + data).hexdigest()
 
 
-def verify_checkpoint(data: bytes) -> None:
-    if len(data) != EXPECTED_SIZE:
+def verify_checkpoint(data: bytes, variant: str = DEFAULT_VARIANT) -> None:
+    info = checkpoint_info(variant)
+    if len(data) != info["size"]:
         raise ValueError(
-            f"Unexpected checkpoint size: {len(data)} bytes; expected {EXPECTED_SIZE}."
+            f"Unexpected {variant} checkpoint size: {len(data)} bytes; "
+            f"expected {info['size']}."
         )
     actual = git_blob_sha1(data)
-    if actual != EXPECTED_GIT_BLOB_SHA1:
+    if actual != info["git_blob_sha1"]:
         raise ValueError(
-            "Checkpoint integrity check failed: official Git blob SHA-1 mismatch "
-            f"(got {actual})."
+            f"{variant} checkpoint integrity check failed: official Git blob "
+            f"SHA-1 mismatch (got {actual})."
         )
 
 
 def fetch_checkpoint_bytes(
-    url: str = CHECKPOINT_URL,
+    url: str | None = None,
     *,
+    variant: str = DEFAULT_VARIANT,
     attempts: int = 4,
     timeout: int = 60,
 ) -> bytes:
-    """Fetch the pinned checkpoint, retrying transient upstream/network errors."""
+    """Fetch a pinned checkpoint, retrying transient upstream/network errors."""
     if attempts < 1:
         raise ValueError("attempts must be at least 1")
 
     request = urllib.request.Request(
-        url,
+        url or checkpoint_url(variant),
         headers={"User-Agent": "FAS1-RLFN-checkpoint-fetcher/1.0"},
     )
     retryable_http_statuses = {408, 429, 500, 502, 503, 504}
@@ -62,7 +100,7 @@ def fetch_checkpoint_bytes(
                     raise RuntimeError(
                         f"Checkpoint download failed with HTTP {response.status}."
                     )
-                return response.read(EXPECTED_SIZE + 1)
+                return response.read(checkpoint_info(variant)["size"] + 1)
         except urllib.error.HTTPError as exc:
             if exc.code not in retryable_http_statuses:
                 raise RuntimeError(
@@ -73,19 +111,17 @@ def fetch_checkpoint_bytes(
             last_error = exc
 
         if attempt + 1 < attempts:
-            # Exponential backoff: 1s, 2s, then 4s. Avoid busy-looping when
-            # GitHub's raw-content backend is temporarily overloaded.
             time.sleep(1.0 * (2 ** attempt))
 
     raise RuntimeError(
-        f"Could not download the official checkpoint after {attempts} attempts: "
-        f"{last_error}"
+        f"Could not download the official {variant} checkpoint after {attempts} "
+        f"attempts: {last_error}"
     ) from last_error
 
 
-def download(destination: Path) -> None:
-    data = fetch_checkpoint_bytes()
-    verify_checkpoint(data)
+def download(destination: Path, variant: str = DEFAULT_VARIANT) -> None:
+    data = fetch_checkpoint_bytes(variant=variant)
+    verify_checkpoint(data, variant)
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(
         prefix=destination.name + ".", suffix=".part", dir=destination.parent
@@ -106,19 +142,24 @@ def download(destination: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Fetch the pinned official ByteDance RLFN NTIRE x4 checkpoint."
+        description="Fetch a pinned official ByteDance RLFN checkpoint."
     )
     parser.add_argument(
-        "--output", type=Path,
-        default=Path("assets/models/rlfn_ntire_x4.pth"),
+        "--variant", choices=tuple(CHECKPOINTS), default=DEFAULT_VARIANT,
     )
+    parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
+    info = checkpoint_info(args.variant)
+    output = args.output or Path("assets/models") / info["filename"]
     try:
-        download(args.output)
+        download(output, args.variant)
     except Exception as exc:
         parser.error(str(exc))
-    print(f"Verified official RLFN NTIRE x4 checkpoint: {args.output.resolve()}")
-    print(f"Size: {EXPECTED_SIZE} bytes | Git blob SHA-1: {EXPECTED_GIT_BLOB_SHA1}")
+    print(f"Verified official ByteDance {args.variant} checkpoint: {output.resolve()}")
+    print(
+        f"Size: {info['size']} bytes | Git blob SHA-1: {info['git_blob_sha1']} "
+        f"| scale: x{info['scale']}"
+    )
     return 0
 
 
