@@ -13,6 +13,19 @@
 
 namespace ars1 {
 
+struct RlfnInputDimensions {
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// Computes even, bounded model input dimensions from the final presentation
+// size, model scale and adaptive input-quality ratio (1000 = 100%).
+RlfnInputDimensions ComputeRlfnInputDimensions(
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t modelScale,
+    uint32_t scalePermille) noexcept;
+
 // Extension point prepared for future upscaling backends (Stage 2: FSR 1 & Bilinear+RCAS;
 // future: AI upscaler backend) without changing CaptureSession, OutputWindow, or main loop.
 class IUpscalerBackend {
