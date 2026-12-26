@@ -33,6 +33,10 @@ void RlfnRuntime::Shutdown() {
     m_dmlDevice = nullptr;
     m_d3d12Queue = nullptr;
     m_d3d12Device = nullptr;
+    if (m_dmlModule) {
+        ::FreeLibrary(m_dmlModule);
+        m_dmlModule = nullptr;
+    }
     m_inputName.clear();
     m_outputName.clear();
 #endif
@@ -111,7 +115,20 @@ bool RlfnRuntime::Initialize(
                 throw std::runtime_error("Could not create the DirectML D3D12 compute queue.");
             }
 
-            hr = ::DMLCreateDevice1(
+            // Load the redistributable from the application directory. This
+            // avoids requiring a DirectML import library at link time while
+            // keeping the exact runtime DLL packaged beside ARS1.exe.
+            m_dmlModule = ::LoadLibraryW(L"DirectML.dll");
+            if (!m_dmlModule) {
+                throw std::runtime_error("Could not load DirectML.dll beside ARS1.exe.");
+            }
+            using DMLCreateDevice1Fn = decltype(&::DMLCreateDevice1);
+            const auto createDmlDevice1 = reinterpret_cast<DMLCreateDevice1Fn>(
+                ::GetProcAddress(m_dmlModule, "DMLCreateDevice1"));
+            if (!createDmlDevice1) {
+                throw std::runtime_error("DirectML.dll does not export DMLCreateDevice1.");
+            }
+            hr = createDmlDevice1(
                 m_d3d12Device.get(),
                 DML_CREATE_DEVICE_FLAG_NONE,
                 DML_FEATURE_LEVEL_1_0,
