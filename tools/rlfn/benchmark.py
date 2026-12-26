@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import onnxruntime as ort
+from runtime_utils import create_session
 
 def percentile(values, q):
     ordered = sorted(values)
@@ -33,12 +34,12 @@ def main() -> int:
         parser.error(f"Could not read image: {args.input}")
     if not args.model.is_file():
         parser.error(f"ONNX model not found: {args.model}")
-    available = ort.get_available_providers()
-    if args.provider not in available:
-        parser.error(f"Provider unavailable. Available providers: {available}")
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32)
     tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
-    session = ort.InferenceSession(str(args.model), providers=[args.provider])
+    try:
+        session = create_session(args.model, args.provider)
+    except RuntimeError as exc:
+        parser.error(str(exc))
     input_name = session.get_inputs()[0].name
     for _ in range(args.warmup):
         session.run(None, {input_name: tensor})
@@ -49,7 +50,7 @@ def main() -> int:
         samples.append((time.perf_counter() - start) * 1000.0)
     avg = sum(samples) / len(samples)
     p95 = percentile(samples, 0.95)
-    print(f"Provider: {args.provider}")
+    print(f"Provider: {session.get_providers()}")
     print(f"Input: {image.shape[1]}x{image.shape[0]} -> output: {image.shape[1]*4}x{image.shape[0]*4}")
     print(f"Iterations: {args.iterations} (warm-up: {args.warmup})")
     print(f"Inference avg: {avg:.2f} ms | p95: {p95:.2f} ms")
