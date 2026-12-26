@@ -862,7 +862,7 @@ int main(int argc, char** argv) {
     }
 
     if (config.mode == ars1::UpscaleMode::Rlfn && !allowExperimentalRlfn) {
-        ars1::LogError("RLFN is not released for game use yet. The native diagnostic path is still being validated; use quality or performance for now.");
+        ars1::LogError("RLFN is experimental. Start it from the launcher confirmation or pass --experimental-rlfn explicitly.");
         return 2;
     }
 
