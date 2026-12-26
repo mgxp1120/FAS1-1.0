@@ -58,7 +58,10 @@ python tools/rlfn/export_onnx.py --rlfn-root C:\src\RLFN --weights C:\src\RLFN\m
 The exporter uses a weights-only checkpoint load, checks the ONNX graph, and
 when --verify-runtime is selected compares ONNX Runtime CPU output against
 the PyTorch model on a deterministic test tensor. It fails on output-shape
-or numerical-parity mismatches.
+mismatches and numerical differences beyond the explicit defaults
+`rtol=1e-4` and `atol=0.02` in the model's 0..255 pixel scale. These tolerances
+account for small floating-point kernel differences without accepting large
+image-value deviations; override them only when justified by measured results.
 
 The graph accepts NCHW RGB float32 tensors in the 0..255 range and produces
 a 4x spatial output. Dynamic height/width axes are enabled. The 0..255 range
