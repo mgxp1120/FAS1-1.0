@@ -296,6 +296,32 @@ int main(int argc, char** argv) {
         if (!runtime.Initialize(rlfnSelfTestModel, rlfnSelfTestProvider, d3d11Device)) {
             return 1;
         }
+        if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML) {
+            constexpr uint32_t dmlWidth = 32;
+            constexpr uint32_t dmlHeight = 48;
+            std::vector<float> dmlInput(
+                static_cast<std::size_t>(dmlWidth) * dmlHeight * 3u);
+            for (std::size_t i = 0; i < dmlInput.size(); ++i) {
+                dmlInput[i] = static_cast<float>((i * 29u) % 256u);
+            }
+            std::vector<float> dmlOutput;
+            std::string dmlError;
+            if (!runtime.RunD3D12Buffers(
+                    dmlInput, dmlWidth, dmlHeight, dmlOutput, dmlError)) {
+                ars1::LogError(dmlError);
+                return 1;
+            }
+            const std::size_t expectedDmlOutput =
+                static_cast<std::size_t>(dmlWidth) * 4u *
+                static_cast<std::size_t>(dmlHeight) * 4u * 3u;
+            if (dmlOutput.size() != expectedDmlOutput ||
+                !std::all_of(dmlOutput.begin(), dmlOutput.end(),
+                    [](float value) { return std::isfinite(value); })) {
+                ars1::LogError("DML external D3D12 tensor-buffer test returned invalid output.");
+                return 1;
+            }
+            ars1::LogInfo("DML external D3D12 tensor-buffer test PASS.");
+        }
         ars1::RlfnWorker worker;
         if (!worker.Start(&runtime)) {
             ars1::LogError("Could not start RLFN worker for native smoke test.");
