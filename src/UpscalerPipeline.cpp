@@ -598,6 +598,36 @@ bool UpscalerPipeline::RunRlfnInference(
             error = "Could not create RLFN pre-downscale UAV: " + FormatHResult(hr);
             return m_hasRlfnOutput;
         }
+
+        D3D11_TEXTURE2D_DESC stagingDesc{};
+        stagingDesc.Width = aiWidth;
+        stagingDesc.Height = aiHeight;
+        stagingDesc.MipLevels = 1;
+        stagingDesc.ArraySize = 1;
+        stagingDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        stagingDesc.SampleDesc.Count = 1;
+        stagingDesc.Usage = D3D11_USAGE_STAGING;
+        stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+
+        D3D11_QUERY_DESC queryDesc{};
+        queryDesc.Query = D3D11_QUERY_EVENT;
+        for (auto& slot : m_rlfnReadbackSlots) {
+            slot.stagingTexture = nullptr;
+            slot.completionQuery = nullptr;
+            slot.pending = false;
+            hr = m_device->CreateTexture2D(
+                &stagingDesc, nullptr, slot.stagingTexture.put());
+            if (FAILED(hr)) {
+                error = "Could not create RLFN asynchronous staging texture: " + FormatHResult(hr);
+                return m_hasRlfnOutput;
+            }
+            hr = m_device->CreateQuery(&queryDesc, slot.completionQuery.put());
+            if (FAILED(hr)) {
+                error = "Could not create RLFN asynchronous completion query: " + FormatHResult(hr);
+                return m_hasRlfnOutput;
+            }
+        }
+
         m_rlfnInputWidth = aiWidth;
         m_rlfnInputHeight = aiHeight;
         LogInfo("RLFN resolution mapping: capture " +
