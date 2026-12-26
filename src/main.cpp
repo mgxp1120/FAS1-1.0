@@ -1264,13 +1264,14 @@ int main(int argc, char** argv) {
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | %s worker: %.1f ms | GPU: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | worker: %.1f ms | readback: %.1f ms | upload: %.1f ms | GPU: %.2f ms",
                 timings.outputFps,
                 captureFps,
                 aiFps,
                 aiAgeLabel,
-                upscaleLabel,
                 timings.aiMs,
+                timings.aiReadbackMs,
+                timings.aiUploadMs,
                 timings.totalGpuMs);
             ars1::LogInfo(statsBuf);
             framesInWindow = 0;
