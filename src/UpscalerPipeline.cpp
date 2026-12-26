@@ -683,8 +683,16 @@ bool UpscalerPipeline::RenderFrame(
         }
         timings.aiMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - aiStart).count();
-        upscaleOk = RunBilinearPass(
-            context, m_rlfnOutputSrv.get(), m_intermediateUav.get(), dstW, dstH);
+        if (m_rlfnOutputWidth == dstW && m_rlfnOutputHeight == dstH) {
+            // The x4 model already produced the exact viewport dimensions.
+            // Copy into the shared intermediate texture so RCAS/present can
+            // reuse the normal pipeline without an unnecessary resample pass.
+            context->CopyResource(m_intermediateTex.get(), m_rlfnOutputTex.get());
+            upscaleOk = true;
+        } else {
+            upscaleOk = RunBilinearPass(
+                context, m_rlfnOutputSrv.get(), m_intermediateUav.get(), dstW, dstH);
+        }
     } else if (config.mode == UpscaleMode::Quality) {
         timings.aiMs = 0.0;
         upscaleOk = RunFsrEasuPass(
