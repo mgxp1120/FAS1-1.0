@@ -109,6 +109,94 @@ bool FindWindowByArg(
     return false;
 }
 
+// Temporarily convert a normal windowed game into a borderless window that
+// exactly covers its monitor. This keeps the game's client coordinates aligned
+// with the fullscreen upscaler output and native desktop cursor.
+class BorderlessWindowGuard {
+public:
+    ~BorderlessWindowGuard() { Restore(); }
+    BorderlessWindowGuard() = default;
+    BorderlessWindowGuard(const BorderlessWindowGuard&) = delete;
+    BorderlessWindowGuard& operator=(const BorderlessWindowGuard&) = delete;
+
+    bool Apply(HWND hwnd) {
+        if (!hwnd || !::IsWindow(hwnd) || m_applied) return false;
+        m_hwnd = hwnd;
+        ::SetLastError(ERROR_SUCCESS);
+        m_originalStyle = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+        DWORD err = ::GetLastError();
+        if (err != ERROR_SUCCESS) { ars1::LogError("GetWindowLongPtrW(style) failed: " + std::to_string(err)); m_hwnd = nullptr; return false; }
+        ::SetLastError(ERROR_SUCCESS);
+        m_originalExStyle = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        err = ::GetLastError();
+        if (err != ERROR_SUCCESS) { ars1::LogError("GetWindowLongPtrW(exstyle) failed: " + std::to_string(err)); m_hwnd = nullptr; return false; }
+        if (!::GetWindowRect(hwnd, &m_originalRect)) {
+            ars1::LogError("GetWindowRect(game) failed: " + std::to_string(::GetLastError()));
+            m_hwnd = nullptr; return false;
+        }
+
+        const HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+        if (!::GetMonitorInfoW(monitor, &mi)) {
+            ars1::LogError("GetMonitorInfoW(game monitor) failed: " + std::to_string(::GetLastError()));
+            m_hwnd = nullptr; return false;
+        }
+
+        const LONG_PTR borderlessStyle =
+            (m_originalStyle & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
+                                 WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP;
+        ::SetLastError(ERROR_SUCCESS);
+        ::SetWindowLongPtrW(hwnd, GWL_STYLE, borderlessStyle);
+        err = ::GetLastError();
+        if (err != ERROR_SUCCESS) {
+            ars1::LogError("Could not set borderless game window style: " + std::to_string(err));
+            m_hwnd = nullptr; return false;
+        }
+
+        if (!::SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+            ars1::LogError("SetWindowPos(borderless game) failed: " + std::to_string(::GetLastError()));
+            ::SetWindowLongPtrW(hwnd, GWL_STYLE, m_originalStyle);
+            ::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, m_originalExStyle);
+            ::SetWindowPos(hwnd, nullptr, m_originalRect.left, m_originalRect.top,
+                m_originalRect.right - m_originalRect.left,
+                m_originalRect.bottom - m_originalRect.top,
+                SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
+            m_hwnd = nullptr; return false;
+        }
+        m_applied = true;
+        ars1::LogInfo("Game window temporarily changed to borderless monitor-sized mode.");
+        return true;
+    }
+
+    void Restore() {
+        if (!m_applied || !m_hwnd || !::IsWindow(m_hwnd)) {
+            m_applied = false; m_hwnd = nullptr; return;
+        }
+        ::SetWindowLongPtrW(m_hwnd, GWL_STYLE, m_originalStyle);
+        ::SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, m_originalExStyle);
+        if (!::SetWindowPos(m_hwnd, nullptr, m_originalRect.left, m_originalRect.top,
+                m_originalRect.right - m_originalRect.left,
+                m_originalRect.bottom - m_originalRect.top,
+                SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+            ars1::LogError("Warning: failed to restore original game window bounds: " +
+                           std::to_string(::GetLastError()));
+        } else {
+            ars1::LogInfo("Original game window settings restored.");
+        }
+        m_applied = false; m_hwnd = nullptr;
+    }
+
+private:
+    HWND m_hwnd = nullptr;
+    LONG_PTR m_originalStyle = 0;
+    LONG_PTR m_originalExStyle = 0;
+    RECT m_originalRect{};
+    bool m_applied = false;
+};
+
 void EnableDpiAwareness() {
     using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
     HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
@@ -228,6 +316,14 @@ int main(int argc, char** argv) {
     ars1::LogInfo("Target: " + ars1::ToUtf8(target.title) +
                   " [" + std::to_string(target.clientWidth) + "x" +
                   std::to_string(target.clientHeight) + "]");
+
+    // Remove window chrome and match the game client area to the monitor before capture.
+    // This aligns native pointer coordinates with the fullscreen upscaler output.
+    BorderlessWindowGuard gameWindowMode;
+    if (!gameWindowMode.Apply(target.hwnd)) {
+        ars1::LogError("Could not switch the selected game window to temporary borderless mode.");
+        return 1;
+    }
 
     ars1::OutputWindow outputWindow;
     if (!outputWindow.Create(::GetModuleHandleW(nullptr), target.hwnd)) {
@@ -379,6 +475,7 @@ int main(int argc, char** argv) {
     outputWindow.Hide();
     d3d.Shutdown();
     outputWindow.Destroy();
+    gameWindowMode.Restore();
 
     if (g_externalStopEvent) {
         ::CloseHandle(g_externalStopEvent);
