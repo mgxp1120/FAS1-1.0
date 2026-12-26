@@ -43,7 +43,8 @@ void PrintUsage() {
         << "Usage:\n"
         << "  ARS1.exe --selftest                  Compile and verify all embedded shaders\n"
         << "  ARS1.exe --rlfn-selftest <model.onnx> Run a native RLFN tensor smoke test\n"
-        << "  ARS1.exe --rlfn-provider cpu|dml     Select provider for --rlfn-selftest (default cpu)\n"
+        << "  ARS1.exe --rlfn-benchmark <model.onnx> Measure DirectML inference at several input sizes\n"
+        << "  ARS1.exe --rlfn-provider cpu|dml     Select provider for RLFN selftest/benchmark (default cpu)\n"
         << "  ARS1.exe --list-windows              List capturable windows\n"
         << "  ARS1.exe --window <index|text>       Capture window by index or title substring\n"
         << "  ARS1.exe --mode quality|performance  quality = FSR 1 (default), performance = Bilinear+RCAS\n"
@@ -540,6 +541,76 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
     return true;
 }
 
+bool RunRlfnBenchmark(
+    const std::wstring& modelPath,
+    ars1::RlfnExecutionProvider provider) {
+    ars1::D3D11Context d3d;
+    ID3D11Device* device = nullptr;
+    if (provider == ars1::RlfnExecutionProvider::DirectML) {
+        if (!d3d.InitializeDeviceOnly()) {
+            ars1::LogError("Could not initialize D3D11 for the RLFN benchmark.");
+            return false;
+        }
+        device = d3d.GetDevice();
+    }
+
+    ars1::RlfnRuntime runtime;
+    if (!runtime.Initialize(modelPath, provider, device)) {
+        return false;
+    }
+
+    ars1::LogInfo(std::string("RLFN benchmark provider: ") + runtime.GetProviderName() +
+        ". Timings cover ONNX inference only; capture, staging readback, upload and presentation are excluded.");
+
+    constexpr uint32_t sizes[][2] = {
+        { 160, 90 },
+        { 240, 135 },
+        { 320, 180 },
+        { 480, 270 },
+    };
+    for (const auto& size : sizes) {
+        const uint32_t width = size[0];
+        const uint32_t height = size[1];
+        std::vector<float> input(static_cast<std::size_t>(width) * height * 3u);
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            input[i] = static_cast<float>((i * 37u + i / 7u) % 256u);
+        }
+
+        std::vector<float> output;
+        std::string error;
+        if (!runtime.Run(input.data(), width, height, output, error)) {
+            ars1::LogError("RLFN benchmark warm-up failed at " +
+                std::to_string(width) + "x" + std::to_string(height) + ": " + error);
+            return false;
+        }
+
+        std::vector<double> samplesMs;
+        samplesMs.reserve(3);
+        for (int sample = 0; sample < 3; ++sample) {
+            const auto start = std::chrono::steady_clock::now();
+            if (!runtime.Run(input.data(), width, height, output, error)) {
+                ars1::LogError("RLFN benchmark failed at " +
+                    std::to_string(width) + "x" + std::to_string(height) + ": " + error);
+                return false;
+            }
+            const auto stop = std::chrono::steady_clock::now();
+            samplesMs.push_back(
+                std::chrono::duration<double, std::milli>(stop - start).count());
+        }
+        std::sort(samplesMs.begin(), samplesMs.end());
+        const double medianMs = samplesMs[samplesMs.size() / 2u];
+        char line[256]{};
+        std::snprintf(line, sizeof(line),
+            "RLFN benchmark %ux%u -> %ux%u: median %.2f ms, %.2f inference FPS (3 measured runs).",
+            width, height, width * 4u, height * 4u, medianMs,
+            medianMs > 0.0 ? 1000.0 / medianMs : 0.0);
+        ars1::LogInfo(line);
+    }
+
+    ars1::LogInfo("RLFN benchmark complete. These are model-only measurements, not game FPS.");
+    return true;
+}
+
 void EnableDpiAwareness() {
     using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
     HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
@@ -602,6 +673,7 @@ int main(int argc, char** argv) {
     bool d3dInteropSelfTest = false;
     bool allowExperimentalRlfn = false;
     std::wstring rlfnSelfTestModel;
+    std::wstring rlfnBenchmarkModel;
     ars1::RlfnExecutionProvider rlfnSelfTestProvider = ars1::RlfnExecutionProvider::Cpu;
     bool listWindowsOnly = false;
     bool hasWindowArg = false;
@@ -621,6 +693,8 @@ int main(int argc, char** argv) {
             allowExperimentalRlfn = true;
         } else if (std::strcmp(arg, "--rlfn-selftest") == 0 && i + 1 < argc) {
             rlfnSelfTestModel = ars1::ToWide(argv[++i]);
+        } else if (std::strcmp(arg, "--rlfn-benchmark") == 0 && i + 1 < argc) {
+            rlfnBenchmarkModel = ars1::ToWide(argv[++i]);
         } else if (std::strcmp(arg, "--rlfn-provider") == 0 && i + 1 < argc) {
             const char* provider = argv[++i];
             if (::_stricmp(provider, "cpu") == 0) {
@@ -684,6 +758,10 @@ int main(int argc, char** argv) {
             PrintUsage();
             return 1;
         }
+    }
+
+    if (!rlfnBenchmarkModel.empty()) {
+        return RunRlfnBenchmark(rlfnBenchmarkModel, rlfnSelfTestProvider) ? 0 : 1;
     }
 
     if (!rlfnSelfTestModel.empty()) {
