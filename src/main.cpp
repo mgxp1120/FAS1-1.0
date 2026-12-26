@@ -342,7 +342,6 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
     const uint8_t centerG = pixels[centerOffset + 1u];
     const uint8_t centerB = pixels[centerOffset + 2u];
     const uint8_t centerA = pixels[centerOffset + 3u];
-    D3D11_RANGE noWrites{ 0, 0 };
     d3d.GetContext()->Unmap(stagingTexture.get(), 0);
 
     if (centerA != 255u ||
