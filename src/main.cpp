@@ -286,6 +286,8 @@ int main(int argc, char** argv) {
             { 32, 48 },
             { 64, 64 },
             { 48, 80 },
+            { 320, 180 }, // 720p target quarter-resolution
+            { 480, 270 }, // 1080p target quarter-resolution
         };
         for (const auto& size : testSizes) {
             const uint32_t testWidth = size[0];
