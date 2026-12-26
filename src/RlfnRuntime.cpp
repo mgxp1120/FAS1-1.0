@@ -478,13 +478,6 @@ bool RlfnRuntime::RunD3D12Buffers(
         return false;
     }
 
-    void* inputDmlRaw = nullptr;
-    void* outputDmlRaw = nullptr;
-    Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
-        inputGpu.get(), &inputDmlRaw));
-    Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
-        outputGpu.get(), &outputDmlRaw));
-
     auto freeDmlAllocation = [dmlApi](void* allocation) {
         if (allocation) {
             OrtStatus* status = dmlApi->FreeGPUAllocation(allocation);
@@ -493,8 +486,26 @@ bool RlfnRuntime::RunD3D12Buffers(
             }
         }
     };
+
+    void* inputDmlRaw = nullptr;
+    try {
+        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+            inputGpu.get(), &inputDmlRaw));
+    } catch (const Ort::Exception& ex) {
+        error = std::string("Could not wrap D3D12 input tensor for DirectML: ") + ex.what();
+        return false;
+    }
     std::unique_ptr<void, decltype(freeDmlAllocation)> inputDml(
         inputDmlRaw, freeDmlAllocation);
+
+    void* outputDmlRaw = nullptr;
+    try {
+        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+            outputGpu.get(), &outputDmlRaw));
+    } catch (const Ort::Exception& ex) {
+        error = std::string("Could not wrap D3D12 output tensor for DirectML: ") + ex.what();
+        return false;
+    }
     std::unique_ptr<void, decltype(freeDmlAllocation)> outputDml(
         outputDmlRaw, freeDmlAllocation);
 
