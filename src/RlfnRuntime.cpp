@@ -1,0 +1,200 @@
+#include "RlfnRuntime.h"
+#include "Common.h"
+
+#include <limits>
+#include <sstream>
+
+#ifdef ARS1_HAS_ONNXRUNTIME
+#include <dml_provider_factory.h>
+#endif
+
+namespace ars1 {
+
+RlfnRuntime::RlfnRuntime()
+#ifdef ARS1_HAS_ONNXRUNTIME
+    : m_env(ORT_LOGGING_LEVEL_WARNING, "FAS1-RLFN")
+#endif
+{}
+
+RlfnRuntime::~RlfnRuntime() {
+    Shutdown();
+}
+
+void RlfnRuntime::Shutdown() {
+#ifdef ARS1_HAS_ONNXRUNTIME
+    m_session.reset();
+    m_inputName.clear();
+    m_outputName.clear();
+#endif
+}
+
+bool RlfnRuntime::IsInitialized() const noexcept {
+#ifdef ARS1_HAS_ONNXRUNTIME
+    return static_cast<bool>(m_session);
+#else
+    return false;
+#endif
+}
+
+const char* RlfnRuntime::GetProviderName() const noexcept {
+    return m_provider == RlfnExecutionProvider::DirectML ? "DirectML" : "CPU";
+}
+
+bool RlfnRuntime::Initialize(
+    const std::wstring& modelPath,
+    RlfnExecutionProvider provider,
+    int deviceId) {
+    Shutdown();
+#ifndef ARS1_HAS_ONNXRUNTIME
+    (void)modelPath;
+    (void)provider;
+    (void)deviceId;
+    LogError("This build does not include ONNX Runtime. Rebuild with ARS1_ENABLE_ONNXRUNTIME=ON.");
+    return false;
+#else
+    if (modelPath.empty() || (provider == RlfnExecutionProvider::DirectML && deviceId < 0)) {
+        LogError("Invalid RLFN model path or DirectML adapter index.");
+        return false;
+    }
+
+    try {
+        Ort::SessionOptions options;
+        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+        options.DisableMemPattern();
+        options.DisablePerSessionThreads();
+
+        if (provider == RlfnExecutionProvider::DirectML) {
+            const OrtDmlApi* dmlApi = nullptr;
+            Ort::ThrowOnError(Ort::GetApi().GetExecutionProviderApi(
+                "DML", ORT_API_VERSION, reinterpret_cast<const void**>(&dmlApi)));
+            if (!dmlApi) {
+                throw std::runtime_error("ONNX Runtime did not expose the DirectML provider API.");
+            }
+            Ort::ThrowOnError(
+                dmlApi->SessionOptionsAppendExecutionProvider_DML(options, deviceId));
+        }
+
+        auto session = std::make_unique<Ort::Session>(m_env, modelPath.c_str(), options);
+        if (session->GetInputCount() != 1 || session->GetOutputCount() != 1) {
+            throw std::runtime_error("RLFN model must expose exactly one input and one output.");
+        }
+
+        Ort::AllocatorWithDefaultOptions allocator;
+        auto inputName = session->GetInputNameAllocated(0, allocator);
+        auto outputName = session->GetOutputNameAllocated(0, allocator);
+        if (!inputName || !outputName) {
+            throw std::runtime_error("Could not read RLFN ONNX input/output names.");
+        }
+
+        auto inputInfo = session->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo();
+        auto outputInfo = session->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo();
+        if (inputInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+            outputInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            throw std::runtime_error("RLFN ONNX input and output must be float32 tensors.");
+        }
+
+        const auto inputShape = inputInfo.GetShape();
+        const auto outputShape = outputInfo.GetShape();
+        if (inputShape.size() != 4 || outputShape.size() != 4 ||
+            (inputShape[1] > 0 && inputShape[1] != 3) ||
+            (outputShape[1] > 0 && outputShape[1] != 3)) {
+            throw std::runtime_error("RLFN ONNX contract must be NCHW RGB.");
+        }
+
+        m_inputName = inputName.get();
+        m_outputName = outputName.get();
+        m_session = std::move(session);
+        m_provider = provider;
+        LogInfo(std::string("RLFN ONNX session ready (") + GetProviderName() + ").");
+        return true;
+    } catch (const Ort::Exception& ex) {
+        LogError(std::string("RLFN ONNX Runtime initialization failed: ") + ex.what());
+    } catch (const std::exception& ex) {
+        LogError(std::string("RLFN initialization failed: ") + ex.what());
+    }
+    Shutdown();
+    return false;
+#endif
+}
+
+bool RlfnRuntime::Run(
+    const float* input,
+    uint32_t width,
+    uint32_t height,
+    std::vector<float>& output,
+    std::string& error) {
+    output.clear();
+    error.clear();
+#ifndef ARS1_HAS_ONNXRUNTIME
+    (void)input;
+    (void)width;
+    (void)height;
+    error = "ONNX Runtime is not enabled in this build.";
+    return false;
+#else
+    if (!m_session) {
+        error = "RLFN session is not initialized.";
+        return false;
+    }
+    if (!input || width == 0 || height == 0 ||
+        width > static_cast<uint32_t>(std::numeric_limits<int64_t>::max() / 4) ||
+        height > static_cast<uint32_t>(std::numeric_limits<int64_t>::max() / 4)) {
+        error = "Invalid RLFN input pointer or dimensions.";
+        return false;
+    }
+
+    const uint64_t inputCount64 = static_cast<uint64_t>(width) * height * 3u;
+    const uint64_t outputWidth = static_cast<uint64_t>(width) * 4u;
+    const uint64_t outputHeight = static_cast<uint64_t>(height) * 4u;
+    const uint64_t outputCount64 = outputWidth * outputHeight * 3u;
+    if (inputCount64 > std::numeric_limits<std::size_t>::max() ||
+        outputCount64 > std::numeric_limits<std::size_t>::max() ||
+        outputCount64 > output.max_size()) {
+        error = "RLFN tensor dimensions exceed the addressable memory range.";
+        return false;
+    }
+
+    try {
+        const std::array<int64_t, 4> inputShape{
+            1, 3, static_cast<int64_t>(height), static_cast<int64_t>(width)};
+        auto memoryInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+        auto inputTensor = Ort::Value::CreateTensor<float>(
+            memoryInfo, const_cast<float*>(input),
+            static_cast<std::size_t>(inputCount64),
+            inputShape.data(), inputShape.size());
+
+        const char* inputNames[] = { m_inputName.c_str() };
+        const char* outputNames[] = { m_outputName.c_str() };
+        auto outputs = m_session->Run(
+            Ort::RunOptions{ nullptr }, inputNames, &inputTensor, 1, outputNames, 1);
+        if (outputs.size() != 1 || !outputs[0].IsTensor()) {
+            throw std::runtime_error("RLFN returned an invalid output value.");
+        }
+
+        auto outputInfo = outputs[0].GetTensorTypeAndShapeInfo();
+        const std::array<int64_t, 4> expectedShape{
+            1, 3, static_cast<int64_t>(outputHeight), static_cast<int64_t>(outputWidth)};
+        const auto actualShape = outputInfo.GetShape();
+        if (actualShape.size() != expectedShape.size() ||
+            !std::equal(actualShape.begin(), actualShape.end(), expectedShape.begin())) {
+            std::ostringstream message;
+            message << "RLFN output shape mismatch; expected [1,3,"
+                    << outputHeight << "," << outputWidth << "].";
+            throw std::runtime_error(message.str());
+        }
+
+        const float* values = outputs[0].GetTensorData<float>();
+        output.assign(values, values + static_cast<std::size_t>(outputCount64));
+        return true;
+    } catch (const Ort::Exception& ex) {
+        error = std::string("RLFN inference failed: ") + ex.what();
+    } catch (const std::exception& ex) {
+        error = std::string("RLFN inference failed: ") + ex.what();
+    }
+    output.clear();
+    return false;
+#endif
+}
+
+} // namespace ars1
