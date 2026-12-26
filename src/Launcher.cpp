@@ -146,7 +146,7 @@ void StartEngine() {
     const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
     if (mode == 2 || mode == 3) {
         const wchar_t* warning = mode == 2
-            ? L"RLFN-S x2 é experimental e usa DirectML. Foi escolhido para preservar mais detalhes em escalas como 720p para 1080p; o desempenho ainda precisa ser medido na GPU física.\\n\\nDeseja iniciar o teste?"
+            ? L"RLFN-S x2 é experimental e usa DirectML. Foi escolhido para preservar mais detalhes em escalas como 720p para 1080p; o desempenho ainda precisa ser medido na GPU física.\n\nDeseja iniciar o teste?"
             : L"RLFN NTIRE x4 é experimental e usa DirectML. Ele é mais adequado a escalas de ampliação maiores e pode ser pesado.\\n\\nDeseja iniciar o teste?";
         const int answer = ::MessageBoxW(
             g_window, warning, L"FAS1 - RLFN experimental",
