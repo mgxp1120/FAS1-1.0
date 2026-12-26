@@ -52,6 +52,9 @@ jobs:
       - name: Run shader selftest
         run: .\build\Release\ARS1.exe --selftest
 
+      - name: Run D3D11/D3D12 shared-resource and fence selftest
+        run: .\build\Release\ARS1.exe --d3dinterop-selftest
+
       - name: Run native RLFN ONNX Runtime CPU smoke test
         run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider cpu
 
