@@ -268,6 +268,7 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnOutput.clear();
     m_rlfnRgba.clear();
     m_rlfnInputWidth = m_rlfnInputHeight = 0;
+    m_rlfnReadbackSequence = 0;
     m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
     m_hasRlfnOutput = false;
 
