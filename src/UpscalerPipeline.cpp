@@ -454,9 +454,11 @@ bool UpscalerPipeline::RunRlfnInference(
             if (!std::isfinite(value)) {
                 return false;
             }
-            // Clamp in floating point before rounding so an extreme but
-            // finite model value cannot overflow std::lround's integer range.
-            out = static_cast<uint8_t>(
+            // The value is now in [0,255], so adding 0.5 and truncating
+            // matches std::lround for non-negative values without a CRT call
+            // for every output channel in a full-HD frame.
+            const float clamped = std::clamp(value, 0.0f, 255.0f);
+            out = static_cast<uint8_t>(clamped + 0.5f);
                 std::lround(std::clamp(value, 0.0f, 255.0f)));
             return true;
         };
