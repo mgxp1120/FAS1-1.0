@@ -79,6 +79,8 @@ private:
         ID3D11ShaderResourceView* inputSrv,
         uint32_t srcWidth,
         uint32_t srcHeight,
+        uint32_t targetWidth,
+        uint32_t targetHeight,
         std::string& error);
     bool RunRcasPass(
         ID3D11DeviceContext* context,
@@ -120,9 +122,14 @@ private:
     // RLFN uses an explicit CPU staging bridge for the first DirectML integration.
     // It is intentionally visible in timings; no hidden FSR fallback is performed.
     RlfnRuntime m_rlfnRuntime;
+    winrt::com_ptr<ID3D11Texture2D> m_rlfnInputTex;
+    winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnInputSrv;
+    winrt::com_ptr<ID3D11UnorderedAccessView> m_rlfnInputUav;
     winrt::com_ptr<ID3D11Texture2D> m_rlfnStagingTex;
     winrt::com_ptr<ID3D11Texture2D> m_rlfnOutputTex;
     winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnOutputSrv;
+    uint32_t m_rlfnInputWidth = 0;
+    uint32_t m_rlfnInputHeight = 0;
     uint32_t m_rlfnStagingWidth = 0;
     uint32_t m_rlfnStagingHeight = 0;
     DXGI_FORMAT m_rlfnStagingFormat = DXGI_FORMAT_UNKNOWN;
