@@ -127,7 +127,7 @@ post-processing and presentation, so it is not the game's final FPS.
 
 The C++ engine now links the pinned ONNX Runtime DirectML package, creates a
 D3D12 device and compute queue on the same DXGI adapter as the existing D3D11
-renderer, and initializes ONNX Runtime through the DML1 API. The optional
+renderer, and initializes ONNX Runtime through the DML1 API. The required
 DirectML smoke test also wraps caller-owned D3D12 input/output buffers as DML
 OrtValues using `CreateGPUAllocationFromD3DResource`. A separate selftest opens
 a D3D11 shared texture in D3D12 and verifies cross-API fence handoff. The diagnostic frame
