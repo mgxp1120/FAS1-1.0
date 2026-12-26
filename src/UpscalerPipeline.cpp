@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <limits>
 #include <cstdint>
 #include <cstdlib>
 #include <chrono>
@@ -157,6 +158,38 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
 
     LogInfo("UpscalerPipeline initialized (FSR 1 EASU + RCAS & Bilinear + RCAS, cs_5_0 FP32).");
     return true;
+}
+
+RlfnInputDimensions ComputeRlfnInputDimensions(
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t modelScale,
+    uint32_t scalePermille) noexcept {
+    if (targetWidth == 0 || targetHeight == 0 ||
+        modelScale == 0 || scalePermille == 0) {
+        return {};
+    }
+
+    const uint64_t baseWidth =
+        (static_cast<uint64_t>(targetWidth) + modelScale - 1u) / modelScale;
+    const uint64_t baseHeight =
+        (static_cast<uint64_t>(targetHeight) + modelScale - 1u) / modelScale;
+    const auto scaleEvenDimension = [scalePermille](uint64_t baseDimension) {
+        uint64_t scaled = (baseDimension * scalePermille + 500u) / 1000u;
+        scaled = std::max<uint64_t>(scaled, 16u);
+        // Keep dimensions even for predictable model tensor shapes and stride.
+        if (scaled > 16u) {
+            scaled &= ~uint64_t{ 1u };
+        }
+        return static_cast<uint32_t>(std::min<uint64_t>(
+            std::max<uint64_t>(scaled, 16u),
+            std::numeric_limits<uint32_t>::max()));
+    };
+
+    return {
+        scaleEvenDimension(baseWidth),
+        scaleEvenDimension(baseHeight)
+    };
 }
 
 bool UpscalerPipeline::IsSourceFrameFresh(
@@ -591,21 +624,14 @@ bool UpscalerPipeline::RunRlfnInference(
     }
 
     const uint32_t modelScale = m_rlfnRuntime.GetScale();
-    const uint64_t baseAiWidth =
-        (static_cast<uint64_t>(targetWidth) + modelScale - 1u) / modelScale;
-    const uint64_t baseAiHeight =
-        (static_cast<uint64_t>(targetHeight) + modelScale - 1u) / modelScale;
-    const auto scaleEvenDimension = [this](uint64_t baseDimension) {
-        uint64_t scaled = (baseDimension * m_rlfnAdaptiveInputScalePermille + 500u) / 1000u;
-        scaled = std::max<uint64_t>(scaled, 16u);
-        // Keep dimensions even for predictable model tensor shapes and stride.
-        if (scaled > 16u) {
-            scaled &= ~uint64_t{ 1u };
-        }
-        return static_cast<uint32_t>(std::max<uint64_t>(scaled, 16u));
-    };
-    const uint32_t aiWidth = scaleEvenDimension(baseAiWidth);
-    const uint32_t aiHeight = scaleEvenDimension(baseAiHeight);
+    const RlfnInputDimensions aiDimensions = ComputeRlfnInputDimensions(
+        targetWidth, targetHeight, modelScale, m_rlfnAdaptiveInputScalePermille);
+    const uint32_t aiWidth = aiDimensions.width;
+    const uint32_t aiHeight = aiDimensions.height;
+    if (aiWidth == 0 || aiHeight == 0) {
+        error = "RLFN adaptive input sizing returned invalid dimensions.";
+        return m_hasRlfnOutput;
+    }
     const uint64_t inputPixels = static_cast<uint64_t>(aiWidth) * aiHeight;
     const uint64_t outputWidth64 = static_cast<uint64_t>(aiWidth) * modelScale;
     const uint64_t outputHeight64 = static_cast<uint64_t>(aiHeight) * modelScale;
