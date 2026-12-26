@@ -68,8 +68,12 @@ jobs:
       - name: Run native RLFN ONNX Runtime CPU smoke test
         run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider cpu
 
-      - name: DirectML provider and external D3D12 tensor-buffer smoke test
+      - name: DirectML worker, 1080p frame pipeline, parity, fallback and RCAS test
         run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider dml
+
+      - name: Remove CI diagnostics from distributable bundle
+        shell: pwsh
+        run: Remove-Item build/Release/ARS1.log -ErrorAction SilentlyContinue
 
       - name: Upload FAS1 runtime bundle
         uses: actions/upload-artifact@v4
