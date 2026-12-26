@@ -271,6 +271,8 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnReadbackSequence = 0;
     m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
     m_hasRlfnOutput = false;
+    m_rlfnOutputTimestamp = {};
+    m_rlfnStaleFallbackLogged = false;
 
     m_outputUav = nullptr;
     m_outputSrv = nullptr;
@@ -513,6 +515,8 @@ bool UpscalerPipeline::RunRlfnInference(
         context->UpdateSubresource(
             m_rlfnOutputTex.get(), 0, nullptr, m_rlfnRgba.data(), outputWidth * 4u, 0);
         m_hasRlfnOutput = true;
+        m_rlfnOutputTimestamp = std::chrono::steady_clock::now();
+        m_rlfnStaleFallbackLogged = false;
         newOutputReady = true;
         static bool loggedFirstInference = false;
         if (!loggedFirstInference) {
@@ -831,9 +835,19 @@ bool UpscalerPipeline::RenderFrame(
         if (!aiError.empty()) {
             LogError(aiError);
         }
-        if (!hasUsableOutput) {
-            // Do not expose a blank output while the first inference is
-            // warming up, and keep a safe display path if an AI frame fails.
+        constexpr auto kMaxRlfnOutputAge = std::chrono::milliseconds(1000);
+        const bool hasFreshOutput = hasUsableOutput &&
+            m_rlfnOutputTimestamp.time_since_epoch().count() != 0 &&
+            (std::chrono::steady_clock::now() - m_rlfnOutputTimestamp) <= kMaxRlfnOutputAge;
+
+        if (!hasFreshOutput) {
+            // Never freeze the game indefinitely on an old AI result. Keep the
+            // last good texture available for recovery, but present the live
+            // FSR path until a fresh inference result arrives.
+            if (hasUsableOutput && !m_rlfnStaleFallbackLogged) {
+                LogInfo("RLFN output exceeded the 1000 ms freshness limit; using live FSR fallback.");
+                m_rlfnStaleFallbackLogged = true;
+            }
             upscaleOk = RunFsrEasuPass(
                 context, captureSrv, srcWidth, srcHeight,
                 m_intermediateUav.get(), dstW, dstH);
