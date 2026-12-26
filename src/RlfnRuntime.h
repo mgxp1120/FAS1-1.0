@@ -61,6 +61,21 @@ public:
         std::vector<float>& outputNchw,
         std::string& error);
 
+#ifdef ARS1_HAS_ONNXRUNTIME
+    ID3D12Device* GetD3D12Device() const noexcept { return m_d3d12Device.get(); }
+    ID3D12CommandQueue* GetD3D12Queue() const noexcept { return m_d3d12Queue.get(); }
+#endif
+
+    // Runs inference directly on caller-owned D3D12 tensor buffers. The caller
+    // must synchronize access and provide COMMON-state UAV-capable buffers
+    // created on GetD3D12Device(); DML uses the runtime's shared compute queue.
+    bool RunD3D12Resources(
+        ID3D12Resource* inputResource,
+        ID3D12Resource* outputResource,
+        uint32_t width,
+        uint32_t height,
+        std::string& error);
+
 private:
 #ifdef ARS1_HAS_ONNXRUNTIME
     Ort::Env m_env;
