@@ -282,8 +282,18 @@ int main(int argc, char** argv) {
     }
 
     if (!rlfnSelfTestModel.empty()) {
+        ars1::D3D11Context selfTestD3d;
+        ID3D11Device* d3d11Device = nullptr;
+        if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML) {
+            if (!selfTestD3d.InitializeDeviceOnly()) {
+                ars1::LogError("Could not initialize D3D11 for the DirectML RLFN selftest.");
+                return 1;
+            }
+            d3d11Device = selfTestD3d.GetDevice();
+        }
+
         ars1::RlfnRuntime runtime;
-        if (!runtime.Initialize(rlfnSelfTestModel, rlfnSelfTestProvider)) {
+        if (!runtime.Initialize(rlfnSelfTestModel, rlfnSelfTestProvider, d3d11Device)) {
             return 1;
         }
         ars1::RlfnWorker worker;
