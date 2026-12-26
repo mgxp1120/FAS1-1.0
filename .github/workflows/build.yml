@@ -51,3 +51,6 @@ jobs:
 
       - name: Test RLFN ONNX contract validator
         run: python tools/rlfn/test_validate_model.py
+
+      - name: Test checkpoint integrity checks
+        run: python tools/rlfn/test_fetch_checkpoint.py
