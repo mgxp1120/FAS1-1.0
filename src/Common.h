@@ -27,8 +27,8 @@ enum class UpscaleMode : uint32_t {
 struct AppConfig {
     UpscaleMode mode = UpscaleMode::Quality;
     bool enableSmaa = false;        // Wired in Stage 3
-    float sharpnessStops = 0.25f;   // RCAS stops (0.0 = max sharpness), wired in Stage 2
-    bool keepAspectRatio = true;    // Letterbox/pillarbox to preserve game aspect ratio
+    float sharpnessStops = 0.25f;   // RCAS stops (0.0 = max sharpness)
+    bool keepAspectRatio = false;   // false = fill fullscreen without side borders
     bool captureCursor = true;      // Embed game cursor inside WGC captured frame
     bool useVSync = false;          // false = lowest latency (Present(0, tearing))
     bool showOverlay = true;        // Toggled by hotkey (rendered by ImGui in Stage 4)

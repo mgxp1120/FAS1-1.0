@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(ARS1
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "ARS1 (AI Resolution 1) - External DirectX 11 Upscaler"
     LANGUAGES CXX
 )
@@ -45,6 +45,24 @@ ars1_embed_file(ARS1_EMBED_PRESENT
     "PRESENT_HLSL"
 )
 
+ars1_embed_file(ARS1_EMBED_FSR_EASU
+    "${ARS1_SHADERS_DIR}/FsrEasu.hlsl"
+    "${ARS1_GEN_DIR}/EmbeddedFsrEasuHlsl.h"
+    "FSR_EASU_HLSL"
+)
+
+ars1_embed_file(ARS1_EMBED_FSR_RCAS
+    "${ARS1_SHADERS_DIR}/FsrRcas.hlsl"
+    "${ARS1_GEN_DIR}/EmbeddedFsrRcasHlsl.h"
+    "FSR_RCAS_HLSL"
+)
+
+ars1_embed_file(ARS1_EMBED_BILINEAR
+    "${ARS1_SHADERS_DIR}/Bilinear.hlsl"
+    "${ARS1_GEN_DIR}/EmbeddedBilinearHlsl.h"
+    "BILINEAR_HLSL"
+)
+
 ars1_embed_file(ARS1_EMBED_FFX_A
     "${ARS1_FSR1_DIR}/ffx_a.h"
     "${ARS1_GEN_DIR}/EmbeddedFfxAH.h"
@@ -65,6 +83,9 @@ ars1_embed_file(ARS1_EMBED_SMAA
 
 set(ARS1_GENERATED_HEADERS
     "${ARS1_EMBED_PRESENT}"
+    "${ARS1_EMBED_FSR_EASU}"
+    "${ARS1_EMBED_FSR_RCAS}"
+    "${ARS1_EMBED_BILINEAR}"
     "${ARS1_EMBED_FFX_A}"
     "${ARS1_EMBED_FFX_FSR1}"
     "${ARS1_EMBED_SMAA}"
@@ -77,6 +98,7 @@ set(ARS1_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/OutputWindow.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/CaptureSession.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderLibrary.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.cpp"
 )
 
@@ -87,6 +109,7 @@ set(ARS1_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/OutputWindow.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/CaptureSession.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderLibrary.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.h"
 )
 
@@ -110,7 +133,7 @@ target_compile_definitions(ARS1 PRIVATE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
     _WIN32_WINNT=0x0A00
-    ARS1_STAGE=1
+    ARS1_STAGE=2
 )
 
 if(MSVC)
@@ -125,7 +148,7 @@ if(MSVC)
     target_link_options(ARS1 PRIVATE
         $<$<CONFIG:Release>:/LTCG>
     )
-    # Static MSVC runtime option keeps ARS1.exe portable as a single binary.
+    # Static MSVC runtime keeps ARS1.exe portable as a single binary.
     set_property(TARGET ARS1 PROPERTY
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
@@ -142,7 +165,6 @@ target_link_libraries(ARS1 PRIVATE
     windowsapp
 )
 
-# Output single executable cleanly as ARS1.exe
 set_target_properties(ARS1 PROPERTIES
     OUTPUT_NAME "ARS1"
 )

@@ -2,6 +2,9 @@
 #include "Common.h"
 
 #include "EmbeddedPresentHlsl.h"
+#include "EmbeddedFsrEasuHlsl.h"
+#include "EmbeddedFsrRcasHlsl.h"
+#include "EmbeddedBilinearHlsl.h"
 #include "EmbeddedFfxAH.h"
 #include "EmbeddedFfxFsr1H.h"
 #include "EmbeddedSmaaHlsl.h"
@@ -63,6 +66,18 @@ public:
 
 ShaderBlobView ShaderLibrary::GetPresentHlsl() {
     return { embedded::PRESENT_HLSL_DATA, embedded::PRESENT_HLSL_SIZE, "Present.hlsl" };
+}
+
+ShaderBlobView ShaderLibrary::GetFsrEasuHlsl() {
+    return { embedded::FSR_EASU_HLSL_DATA, embedded::FSR_EASU_HLSL_SIZE, "FsrEasu.hlsl" };
+}
+
+ShaderBlobView ShaderLibrary::GetFsrRcasHlsl() {
+    return { embedded::FSR_RCAS_HLSL_DATA, embedded::FSR_RCAS_HLSL_SIZE, "FsrRcas.hlsl" };
+}
+
+ShaderBlobView ShaderLibrary::GetBilinearHlsl() {
+    return { embedded::BILINEAR_HLSL_DATA, embedded::BILINEAR_HLSL_SIZE, "Bilinear.hlsl" };
 }
 
 ShaderBlobView ShaderLibrary::GetFfxAHeader() {
@@ -132,11 +147,10 @@ bool ShaderLibrary::CompileShader(
 }
 
 bool ShaderLibrary::RunSelfTest() {
-    LogInfo("Running shader selftest (Stage 1)...");
+    LogInfo("Running shader selftest (Stage 2)...");
 
     bool ok = true;
 
-    // Verify embedded third-party headers are present and non-empty.
     auto checkBlob = [&](const ShaderBlobView& b) {
         if (!b.data || b.size == 0) {
             LogError(std::string("Embedded blob missing or empty: ") + b.sourceName);
@@ -148,27 +162,28 @@ bool ShaderLibrary::RunSelfTest() {
     };
 
     checkBlob(GetPresentHlsl());
+    checkBlob(GetFsrEasuHlsl());
+    checkBlob(GetFsrRcasHlsl());
+    checkBlob(GetBilinearHlsl());
     checkBlob(GetFfxAHeader());
     checkBlob(GetFfxFsr1Header());
     checkBlob(GetSmaaHlsl());
 
-    // Compile Stage 1 shaders.
-    winrt::com_ptr<ID3DBlob> presentVs;
-    winrt::com_ptr<ID3DBlob> presentPs;
+    auto checkCompile = [&](const ShaderBlobView& src, const char* entry, const char* profile) {
+        winrt::com_ptr<ID3DBlob> blob;
+        if (CompileShader(src, entry, profile, nullptr, blob)) {
+            LogInfo(std::string("OK ") + src.sourceName + ":" + entry + " (" + profile + ", " +
+                    std::to_string(blob->GetBufferSize()) + " bytes bytecode)");
+        } else {
+            ok = false;
+        }
+    };
 
-    if (CompileShader(GetPresentHlsl(), "VSMain", "vs_5_0", nullptr, presentVs)) {
-        LogInfo("OK Present.hlsl:VSMain (vs_5_0, " +
-                std::to_string(presentVs->GetBufferSize()) + " bytes bytecode)");
-    } else {
-        ok = false;
-    }
-
-    if (CompileShader(GetPresentHlsl(), "PSMain", "ps_5_0", nullptr, presentPs)) {
-        LogInfo("OK Present.hlsl:PSMain (ps_5_0, " +
-                std::to_string(presentPs->GetBufferSize()) + " bytes bytecode)");
-    } else {
-        ok = false;
-    }
+    checkCompile(GetPresentHlsl(), "VSMain", "vs_5_0");
+    checkCompile(GetPresentHlsl(), "PSMain", "ps_5_0");
+    checkCompile(GetFsrEasuHlsl(), "CSMain", "cs_5_0");
+    checkCompile(GetFsrRcasHlsl(), "CSMain", "cs_5_0");
+    checkCompile(GetBilinearHlsl(), "CSMain", "cs_5_0");
 
     if (ok) {
         LogInfo("Selftest PASSED.");

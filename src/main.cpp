@@ -7,6 +7,7 @@
 #include "UpscalerPipeline.h"
 
 #include <winrt/base.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -30,17 +31,19 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
 
 void PrintUsage() {
     std::cout
-        << "ARS1 — AI Resolution 1 (Stage 1: Capture + Borderless Fullscreen)\n"
+        << "ARS1 — AI Resolution 1 (Stage 2: Capture + FSR 1 / Bilinear+RCAS)\n"
         << "Usage:\n"
-        << "  ARS1.exe --selftest              Compile and verify all embedded shaders\n"
-        << "  ARS1.exe --list-windows          List capturable windows\n"
-        << "  ARS1.exe --window <index|text>   Capture window by index or title substring\n"
-        << "  ARS1.exe --stretch               Stretch image to fill monitor (ignore aspect)\n"
-        << "  ARS1.exe --vsync                 Enable VSync presentation\n"
-        << "  ARS1.exe --no-cursor             Disable cursor capture\n"
+        << "  ARS1.exe --selftest                  Compile and verify all embedded shaders\n"
+        << "  ARS1.exe --list-windows              List capturable windows\n"
+        << "  ARS1.exe --window <index|text>       Capture window by index or title substring\n"
+        << "  ARS1.exe --mode quality|performance  quality = FSR 1 (default), performance = Bilinear+RCAS\n"
+        << "  ARS1.exe --sharpness <0.0..2.0>      RCAS sharpness in stops (0.0 = max, default 0.25)\n"
+        << "  ARS1.exe --keep-aspect               Keep aspect ratio (black bars) instead of filling screen\n"
+        << "  ARS1.exe --vsync                     Enable VSync presentation\n"
+        << "  ARS1.exe --no-cursor                 Disable cursor capture\n"
         << "Hotkeys while running:\n"
-        << "  Ctrl+Shift+S                     Stop capture and exit\n"
-        << "  Ctrl+Shift+O                     Toggle overlay flag (UI arrives in Stage 4)\n";
+        << "  Ctrl+Shift+S                         Stop upscaling and exit\n"
+        << "  Ctrl+Shift+O                         Toggle overlay flag (UI arrives in Stage 4)\n";
 }
 
 void PrintWindowList(const std::vector<ars1::WindowInfo>& windows) {
@@ -120,7 +123,6 @@ int main(int argc, char** argv) {
     EnableDpiAwareness();
     ::SetConsoleCtrlHandler(&ConsoleCtrlHandler, TRUE);
 
-    // Initialize WinRT apartment for Windows.Graphics.Capture.
     try {
         winrt::init_apartment(winrt::apartment_type::single_threaded);
     } catch (const winrt::hresult_error& ex) {
@@ -140,12 +142,33 @@ int main(int argc, char** argv) {
             selfTest = true;
         } else if (std::strcmp(arg, "--list-windows") == 0) {
             listWindowsOnly = true;
+        } else if (std::strcmp(arg, "--keep-aspect") == 0) {
+            config.keepAspectRatio = true;
         } else if (std::strcmp(arg, "--stretch") == 0) {
             config.keepAspectRatio = false;
         } else if (std::strcmp(arg, "--vsync") == 0) {
             config.useVSync = true;
         } else if (std::strcmp(arg, "--no-cursor") == 0) {
             config.captureCursor = false;
+        } else if (std::strcmp(arg, "--mode") == 0 && i + 1 < argc) {
+            const char* modeStr = argv[++i];
+            if (::_stricmp(modeStr, "quality") == 0 || ::_stricmp(modeStr, "fsr1") == 0) {
+                config.mode = ars1::UpscaleMode::Quality;
+            } else if (::_stricmp(modeStr, "performance") == 0 || ::_stricmp(modeStr, "bilinear") == 0) {
+                config.mode = ars1::UpscaleMode::Performance;
+            } else {
+                ars1::LogError(std::string("Unknown --mode value: ") + modeStr);
+                PrintUsage();
+                return 1;
+            }
+        } else if (std::strcmp(arg, "--sharpness") == 0 && i + 1 < argc) {
+            char* endPtr = nullptr;
+            const float val = std::strtof(argv[++i], &endPtr);
+            if (!endPtr || *endPtr != '\0') {
+                ars1::LogError("Invalid --sharpness value (expected float 0.0..2.0).");
+                return 1;
+            }
+            config.sharpnessStops = std::clamp(val, 0.0f, 2.0f);
         } else if (std::strcmp(arg, "--window") == 0 && i + 1 < argc) {
             hasWindowArg = true;
             windowArg = argv[++i];
@@ -213,7 +236,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Register global hotkeys (Stop + Overlay toggle).
     const bool stopHotkeyOk = ::RegisterHotKey(
         nullptr, ars1::kHotkeyStopId, ars1::kHotkeyStopMods, ars1::kHotkeyStopKey) != FALSE;
     const bool overlayHotkeyOk = ::RegisterHotKey(
@@ -227,11 +249,16 @@ int main(int argc, char** argv) {
     }
 
     outputWindow.Show();
-    ars1::LogInfo("Running borderless fullscreen (" +
-                  std::to_string(outputWindow.GetWidth()) + "x" +
-                  std::to_string(outputWindow.GetHeight()) +
-                  ", tearing=" + (d3d.IsTearingSupported() ? "yes" : "no") +
-                  "). Press Ctrl+Shift+S to stop.");
+    ars1::LogInfo(
+        std::string("Running fullscreen (") +
+        std::to_string(outputWindow.GetWidth()) + "x" +
+        std::to_string(outputWindow.GetHeight()) +
+        ", mode=" + (config.mode == ars1::UpscaleMode::Quality ? "Quality (FSR 1)" : "Performance (Bilinear+RCAS)") +
+        ", aspect=" + (config.keepAspectRatio ? "keep" : "fill") +
+        ", sharpness=" + std::to_string(config.sharpnessStops) +
+        ", tearing=" + (d3d.IsTearingSupported() ? "yes" : "no") +
+        ").");
+    ars1::LogInfo(">>> Press Ctrl+Shift+S at any time to STOP upscaling and exit. <<<");
 
     HANDLE waitHandles[1] = { capture.GetFrameEvent() };
     auto fpsWindowStart = std::chrono::steady_clock::now();
@@ -239,7 +266,6 @@ int main(int argc, char** argv) {
     ars1::FrameTimings timings{};
 
     while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed()) {
-        // Wait for either a new WGC frame or a Win32 message (hotkey, quit, etc.).
         const DWORD waitResult = ::MsgWaitForMultipleObjects(
             1, waitHandles, FALSE, 100, QS_ALLINPUT);
 
@@ -251,7 +277,7 @@ int main(int argc, char** argv) {
             }
             if (msg.message == WM_HOTKEY) {
                 if (msg.wParam == ars1::kHotkeyStopId) {
-                    ars1::LogInfo("Stop hotkey pressed.");
+                    ars1::LogInfo("Stop hotkey pressed (Ctrl+Shift+S).");
                     g_stopRequested.store(true, std::memory_order_release);
                     break;
                 }
@@ -304,9 +330,18 @@ int main(int argc, char** argv) {
         const double elapsedSec = std::chrono::duration<double>(now - fpsWindowStart).count();
         if (elapsedSec >= 1.0) {
             timings.outputFps = static_cast<double>(framesInWindow) / elapsedSec;
-            char fpsBuf[96]{};
-            std::snprintf(fpsBuf, sizeof(fpsBuf), "Output FPS: %.1f", timings.outputFps);
-            ars1::LogInfo(fpsBuf);
+            const char* upscaleLabel = (config.mode == ars1::UpscaleMode::Quality) ? "EASU" : "Bilinear";
+            char statsBuf[160]{};
+            std::snprintf(
+                statsBuf,
+                sizeof(statsBuf),
+                "FPS: %.1f | %s: %.2f ms | RCAS: %.2f ms | GPU total: %.2f ms",
+                timings.outputFps,
+                upscaleLabel,
+                timings.easuMs,
+                timings.rcasMs,
+                timings.totalGpuMs);
+            ars1::LogInfo(statsBuf);
             framesInWindow = 0;
             fpsWindowStart = now;
         }

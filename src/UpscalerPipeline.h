@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common.h"
+#include "GpuTimer.h"
 #include <d3d11.h>
 #include <winrt/base.h>
 #include <cstdint>
@@ -13,17 +14,20 @@ class IUpscalerBackend {
 public:
     virtual ~IUpscalerBackend() = default;
     virtual const char* GetName() const = 0;
-    virtual bool Initialize(ID3D11Device* device) = 0;
+    virtual bool Initialize(ID3D11Device* device, ID3D11SamplerState* linearClampSampler) = 0;
     virtual void Shutdown() = 0;
     virtual bool Process(
         ID3D11DeviceContext* context,
         ID3D11ShaderResourceView* inputSrv,
         uint32_t srcWidth,
         uint32_t srcHeight,
-        ID3D11RenderTargetView* targetRtv,
-        const ViewportRect& dstViewport,
+        ID3D11UnorderedAccessView* intermediateUav,
+        ID3D11ShaderResourceView* intermediateSrv,
+        ID3D11UnorderedAccessView* outputUav,
+        uint32_t dstWidth,
+        uint32_t dstHeight,
         const AppConfig& config,
-        FrameTimings& timings) = 0;
+        GpuTimer& timer) = 0;
 };
 
 class UpscalerPipeline {
@@ -50,9 +54,72 @@ public:
         FrameTimings& timings);
 
 private:
+    bool EnsureWorkingTextures(uint32_t width, uint32_t height);
+    bool EnsureConstantBuffers();
+    bool RunFsrEasuPass(
+        ID3D11DeviceContext* context,
+        ID3D11ShaderResourceView* inputSrv,
+        uint32_t srcWidth,
+        uint32_t srcHeight,
+        ID3D11UnorderedAccessView* outputUav,
+        uint32_t dstWidth,
+        uint32_t dstHeight);
+    bool RunBilinearPass(
+        ID3D11DeviceContext* context,
+        ID3D11ShaderResourceView* inputSrv,
+        ID3D11UnorderedAccessView* outputUav,
+        uint32_t dstWidth,
+        uint32_t dstHeight);
+    bool RunRcasPass(
+        ID3D11DeviceContext* context,
+        ID3D11ShaderResourceView* inputSrv,
+        ID3D11UnorderedAccessView* outputUav,
+        uint32_t dstWidth,
+        uint32_t dstHeight,
+        float sharpnessStops);
+
+    ID3D11Device* m_device = nullptr;
+    ID3D11SamplerState* m_linearClampSampler = nullptr;
+
+    // Present pass
     winrt::com_ptr<ID3D11VertexShader> m_presentVs;
     winrt::com_ptr<ID3D11PixelShader> m_presentPs;
-    ID3D11SamplerState* m_linearClampSampler = nullptr;
+
+    // Compute passes (cs_5_0, no FP16)
+    winrt::com_ptr<ID3D11ComputeShader> m_easuCs;
+    winrt::com_ptr<ID3D11ComputeShader> m_rcasCs;
+    winrt::com_ptr<ID3D11ComputeShader> m_bilinearCs;
+
+    // Dynamic constant buffers
+    winrt::com_ptr<ID3D11Buffer> m_easuCb;
+    winrt::com_ptr<ID3D11Buffer> m_rcasCb;
+    winrt::com_ptr<ID3D11Buffer> m_bilinearCb;
+
+    // Reusable intermediate & output textures (recreated only on output resize)
+    winrt::com_ptr<ID3D11Texture2D> m_intermediateTex;
+    winrt::com_ptr<ID3D11ShaderResourceView> m_intermediateSrv;
+    winrt::com_ptr<ID3D11UnorderedAccessView> m_intermediateUav;
+
+    winrt::com_ptr<ID3D11Texture2D> m_outputTex;
+    winrt::com_ptr<ID3D11ShaderResourceView> m_outputSrv;
+    winrt::com_ptr<ID3D11UnorderedAccessView> m_outputUav;
+
+    uint32_t m_workingWidth = 0;
+    uint32_t m_workingHeight = 0;
+
+    // GPU timestamp timer (non-blocking 3-frame ring)
+    GpuTimer m_gpuTimer;
+
+    // Cached parameters to avoid unnecessary CB updates
+    uint32_t m_lastEasuSrcW = 0;
+    uint32_t m_lastEasuSrcH = 0;
+    uint32_t m_lastEasuDstW = 0;
+    uint32_t m_lastEasuDstH = 0;
+    uint32_t m_lastBilinearW = 0;
+    uint32_t m_lastBilinearH = 0;
+    uint32_t m_lastRcasW = 0;
+    uint32_t m_lastRcasH = 0;
+    float m_lastRcasSharpness = -1.0f;
 };
 
 } // namespace ars1

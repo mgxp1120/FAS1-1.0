@@ -16,6 +16,9 @@ struct ShaderBlobView {
 class ShaderLibrary {
 public:
     static ShaderBlobView GetPresentHlsl();
+    static ShaderBlobView GetFsrEasuHlsl();
+    static ShaderBlobView GetFsrRcasHlsl();
+    static ShaderBlobView GetBilinearHlsl();
     static ShaderBlobView GetFfxAHeader();
     static ShaderBlobView GetFfxFsr1Header();
     static ShaderBlobView GetSmaaHlsl();
