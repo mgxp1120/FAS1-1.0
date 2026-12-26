@@ -1,5 +1,6 @@
 #include "D3DInteropSelfTest.h"
 #include "Common.h"
+#include <winrt/base.h>
 
 #include <d3d11_4.h>
 #include <d3d12.h>
