@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import onnxruntime as ort
-from runtime_utils import create_session
+from runtime_utils import create_session, get_model_scale
 
 def percentile(values, q):
     ordered = sorted(values)
@@ -41,6 +41,7 @@ def main() -> int:
     except RuntimeError as exc:
         parser.error(str(exc))
     input_name = session.get_inputs()[0].name
+    scale = get_model_scale(session)
     for _ in range(args.warmup):
         session.run(None, {input_name: tensor})
     samples = []
@@ -51,7 +52,8 @@ def main() -> int:
     avg = sum(samples) / len(samples)
     p95 = percentile(samples, 0.95)
     print(f"Provider: {session.get_providers()}")
-    print(f"Input: {image.shape[1]}x{image.shape[0]} -> output: {image.shape[1]*4}x{image.shape[0]*4}")
+    print(f"Scale: x{scale}")
+    print(f"Input: {image.shape[1]}x{image.shape[0]} -> output: {image.shape[1]*scale}x{image.shape[0]*scale}")
     print(f"Iterations: {args.iterations} (warm-up: {args.warmup})")
     print(f"Inference avg: {avg:.2f} ms | p95: {p95:.2f} ms")
     print(f"Inference-only throughput: {1000.0 / avg:.2f} FPS")
