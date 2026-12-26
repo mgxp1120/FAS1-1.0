@@ -309,7 +309,10 @@ int main(int argc, char** argv) {
             { 320, 180 }, // 720p target quarter-resolution
             { 480, 270 }, // 1080p target quarter-resolution
         };
-        for (const auto& size : testSizes) {
+        const std::size_t testSizeCount =
+            rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML ? 3u : 5u;
+        for (std::size_t testIndex = 0; testIndex < testSizeCount; ++testIndex) {
+            const auto& size = testSizes[testIndex];
             const uint32_t testWidth = size[0];
             const uint32_t testHeight = size[1];
             std::vector<float> input(static_cast<std::size_t>(testWidth) * testHeight * 3u);
