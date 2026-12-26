@@ -6,10 +6,20 @@ real-time game backend. The current FAS1 renderer remains unchanged.
 
 ## 1. Obtain the upstream model
 
-Clone https://github.com/bytedance/RLFN and follow its README to obtain the
-pretrained checkpoint. Expected files:
+Clone https://github.com/bytedance/RLFN to obtain the upstream model source.
+The official NTIRE x4 checkpoint can be fetched directly into FAS1 with an
+integrity-checked downloader:
+
+~~~powershell
+python tools/rlfn/fetch_checkpoint.py --output assets\\models\\rlfn_ntire_x4.pth
+~~~
+
+The downloader pins the upstream Git blob SHA-1 and expected file size, and
+writes the checkpoint only after both checks pass. Expected upstream source:
 - model/rlfn_ntire.py
-- model_zoo/rlfn_ntire_x4.pth
+
+Expected local checkpoint:
+- assets/models/rlfn_ntire_x4.pth
 
 Keep upstream license notices with redistributed source or weights. Check
 the license and terms of every dependency and model asset before packaging.
