@@ -154,9 +154,10 @@ The current render integration is a correctness-first CPU staging bridge:
 5. The output is fitted to the viewport if needed, optionally sharpened by
    RCAS, and presented.
 6. The last valid AI output remains visible while the next inference runs.
-   Before the first valid AI result, when inference fails, or when the model
-   or DirectML backend cannot initialize, the existing FSR1 path is used as a
-   temporary fallback.
+   If no new AI result arrives for 1000 ms, the pipeline switches to live FSR1
+   so a stalled worker cannot freeze the game indefinitely. FSR1 is also used
+   before the first valid AI result and whenever model initialization or frame
+   processing fails. A fresh valid AI result automatically re-enables RLFN.
 
 The path still reads the reduced frame back to CPU and uploads the inference
 result back to D3D11. It is not GPU-resident or zero-copy. The model input has a
