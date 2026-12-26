@@ -19,7 +19,7 @@ jobs:
       - name: Download validated RLFN ONNX model
         uses: actions/download-artifact@v4
         with:
-          name: rlfn-ntire-x4-onnx
+          name: rlfn-models
           path: build/models
 
       - name: Install pinned ONNX Runtime and DirectML packages
@@ -58,6 +58,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path build/Release/models | Out-Null
           Copy-Item build/models/rlfn_ntire_x4.onnx build/Release/models/rlfn_ntire_x4.onnx
+          Copy-Item build/models/rlfn_s_x2.onnx build/Release/models/rlfn_s_x2.onnx
 
       - name: Run shader selftest
         run: .\build\Release\ARS1.exe --selftest
@@ -136,29 +137,30 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install numpy onnx onnxruntime
 
-      - name: Download and verify official checkpoint
-        run: python tools/rlfn/fetch_checkpoint.py --output assets/models/rlfn_ntire_x4.pth
+      - name: Download and verify official RLFN x2 and x4 checkpoints
+        shell: bash
+        run: |
+          python tools/rlfn/fetch_checkpoint.py --variant ntire-x4 --output assets/models/rlfn_ntire_x4.pth
+          python tools/rlfn/fetch_checkpoint.py --variant rlfn-s-x2 --output assets/models/rlfn_s_x2.pth
 
-      - name: Export official checkpoint and compare PyTorch with ONNX Runtime
-        run: >-
-          python tools/rlfn/export_onnx.py
-          --rlfn-root upstream/RLFN
-          --weights assets/models/rlfn_ntire_x4.pth
-          --output build/rlfn_ntire_x4.onnx
-          --height 32
-          --width 32
-          --verify-runtime
+      - name: Export official RLFN x2 and x4 checkpoints and compare PyTorch with ONNX Runtime
+        shell: bash
+        run: |
+          python tools/rlfn/export_onnx.py --variant ntire-x4 --rlfn-root upstream/RLFN --weights assets/models/rlfn_ntire_x4.pth --output build/rlfn_ntire_x4.onnx --height 32 --width 32 --verify-runtime
+          python tools/rlfn/export_onnx.py --variant rlfn-s-x2 --rlfn-root upstream/RLFN --weights assets/models/rlfn_s_x2.pth --output build/rlfn_s_x2.onnx --height 32 --width 32 --verify-runtime
 
-      - name: Validate actual exported RLFN model
-        run: >-
-          python tools/rlfn/validate_model.py
-          --model build/rlfn_ntire_x4.onnx
-          --sizes 32x48 64x64 48x80
+      - name: Validate actual exported RLFN x2 and x4 models
+        shell: bash
+        run: |
+          python tools/rlfn/validate_model.py --model build/rlfn_s_x2.onnx --sizes 32x48 64x64 48x80
+          python tools/rlfn/validate_model.py --model build/rlfn_ntire_x4.onnx --sizes 32x48 64x64 48x80
 
-      - name: Upload validated RLFN ONNX artifact
+      - name: Upload validated RLFN model artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rlfn-ntire-x4-onnx
-          path: build/rlfn_ntire_x4.onnx
+          name: rlfn-models
+          path: |
+            build/rlfn_ntire_x4.onnx
+            build/rlfn_s_x2.onnx
           if-no-files-found: error
           retention-days: 14
