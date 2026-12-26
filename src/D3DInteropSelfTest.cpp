@@ -21,7 +21,7 @@ bool RunD3DInteropSelfTest() {
         nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         featureLevels,
-        static_cast<UINT>(std::size(featureLevels)),
+        1u,
         D3D11_SDK_VERSION,
         device11.put(),
         &selectedLevel,
