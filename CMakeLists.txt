@@ -19,7 +19,8 @@ if(ARS1_ENABLE_ONNXRUNTIME)
         PATHS "${ORT_ROOT}/build/native/include" NO_DEFAULT_PATH)
     find_path(ARS1_ORT_DML_INCLUDE_DIR dml_provider_factory.h
         PATHS "${ORT_ROOT}/build/native/include/onnxruntime/core/providers/dml"
-              "${ORT_ROOT}/build/native/include" NO_DEFAULT_PATH)
+              "${ORT_ROOT}/build/native/include"
+              "${DML_ROOT}/include" NO_DEFAULT_PATH)
     find_path(ARS1_DML_INCLUDE_DIR DirectML.h
         PATHS "${DML_ROOT}/include" NO_DEFAULT_PATH)
     find_library(ARS1_ORT_LIBRARY onnxruntime
