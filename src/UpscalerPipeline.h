@@ -2,6 +2,7 @@
 
 #include "Common.h"
 #include "GpuTimer.h"
+#include "RlfnRuntime.h"
 #include <d3d11.h>
 #include <winrt/base.h>
 #include <cstdint>
@@ -39,6 +40,7 @@ public:
     UpscalerPipeline& operator=(const UpscalerPipeline&) = delete;
 
     bool Initialize(ID3D11Device* device, ID3D11SamplerState* linearClampSampler);
+    bool InitializeRlfn(const std::wstring& modelPath, RlfnExecutionProvider provider);
     void Shutdown();
 
     bool RenderFrame(
@@ -70,6 +72,12 @@ private:
         ID3D11UnorderedAccessView* outputUav,
         uint32_t dstWidth,
         uint32_t dstHeight);
+    bool RunRlfnInference(
+        ID3D11DeviceContext* context,
+        ID3D11ShaderResourceView* inputSrv,
+        uint32_t srcWidth,
+        uint32_t srcHeight,
+        std::string& error);
     bool RunRcasPass(
         ID3D11DeviceContext* context,
         ID3D11ShaderResourceView* inputSrv,
@@ -106,6 +114,21 @@ private:
 
     uint32_t m_workingWidth = 0;
     uint32_t m_workingHeight = 0;
+
+    // RLFN uses an explicit CPU staging bridge for the first DirectML integration.
+    // It is intentionally visible in timings; no hidden FSR fallback is performed.
+    RlfnRuntime m_rlfnRuntime;
+    winrt::com_ptr<ID3D11Texture2D> m_rlfnStagingTex;
+    winrt::com_ptr<ID3D11Texture2D> m_rlfnOutputTex;
+    winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnOutputSrv;
+    uint32_t m_rlfnStagingWidth = 0;
+    uint32_t m_rlfnStagingHeight = 0;
+    DXGI_FORMAT m_rlfnStagingFormat = DXGI_FORMAT_UNKNOWN;
+    uint32_t m_rlfnOutputWidth = 0;
+    uint32_t m_rlfnOutputHeight = 0;
+    std::vector<float> m_rlfnInput;
+    std::vector<float> m_rlfnOutput;
+    std::vector<uint8_t> m_rlfnRgba;
 
     // GPU timestamp timer (non-blocking 3-frame ring)
     GpuTimer m_gpuTimer;
