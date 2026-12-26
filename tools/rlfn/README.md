@@ -101,10 +101,14 @@ post-processing and presentation, so it is not the game's final FPS.
 
 ## Integration constraints
 
-- The upstream checkpoint is x4: 960x540 becomes 3840x2160. Presenting at
-  1080p needs an additional downscale pass. 1280x720 becomes 5120x2880.
-- A full-frame FP32 RGB output at 1280x720 input is about 169 MiB, before
-  model activations and runtime allocations. Tiled inference may be required.
+- The upstream checkpoint is x4. The current diagnostic bridge first downsamples
+  the captured frame on the D3D11 GPU to approximately one quarter of the target
+  viewport dimensions, then runs RLFN x4. For a 1920x1080 target, the network
+  receives about 480x270 and returns 1920x1080. This reduces compute and memory,
+  but discards some captured source detail before reconstruction.
+- The 1080p FP32 RGB model output is about 23.7 MiB; 4K output is about 94.9 MiB,
+  before model activations and runtime allocations. The 1 MP model-input guard
+  remains in place. Tiling or lower target sizes may still be needed.
 - Offline ONNX testing does not prove 60 FPS, low latency, D3D11/D3D12
   interoperability, or stable behavior on moving 3D scenes.
 - FAS1 currently captures and processes frames on D3D11. A real DirectML
@@ -120,9 +124,11 @@ post-processing and presentation, so it is not the game's final FPS.
 
 The C++ engine now links the pinned ONNX Runtime DirectML package, loads the
 RLFN model once, and exposes a native inference smoke test. The diagnostic frame
-path reads the D3D11 capture into a staging texture, converts BGRA to NCHW RGB,
-runs the resident ONNX session, uploads the x4 output to a D3D11 texture, then
-uses the existing GPU bilinear pass to fit the presentation viewport.
+path uses a D3D11 bilinear pass to reduce the captured frame to roughly one
+quarter of the target viewport, reads that smaller texture into a staging
+texture, converts RGBA to NCHW RGB, runs the resident ONNX session, uploads the
+x4 output to a D3D11 texture, then uses the existing GPU bilinear pass to fit
+the exact presentation viewport.
 
 This is an explicit correctness bridge, not the intended real-time architecture:
 it performs synchronous CPU readback and upload and currently limits full-frame
