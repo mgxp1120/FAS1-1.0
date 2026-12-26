@@ -22,16 +22,23 @@ jobs:
           name: rlfn-ntire-x4-onnx
           path: build/models
 
-      - name: Install pinned ONNX Runtime DirectML package
+      - name: Install pinned ONNX Runtime and DirectML packages
         shell: pwsh
         run: |
-          $package = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg"
-          Invoke-WebRequest -Uri $package -OutFile onnxruntime-directml.nupkg
-          New-Item -ItemType Directory -Force -Path packages/onnxruntime-directml | Out-Null
+          $ortUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg"
+          $dmlUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg"
+          Invoke-WebRequest -Uri $ortUrl -OutFile onnxruntime-directml.nupkg
+          Invoke-WebRequest -Uri $dmlUrl -OutFile directml.nupkg
+          New-Item -ItemType Directory -Force -Path packages/onnxruntime-directml, packages/directml | Out-Null
           Expand-Archive -Path onnxruntime-directml.nupkg -DestinationPath packages/onnxruntime-directml -Force
+          Expand-Archive -Path directml.nupkg -DestinationPath packages/directml -Force
 
-      - name: Configure CMake (x64, ONNX Runtime)
-        run: cmake -S . -B build -A x64 -DARS1_ENABLE_ONNXRUNTIME=ON "-DORT_ROOT=$PWD/packages/onnxruntime-directml"
+      - name: Configure CMake (x64, ONNX Runtime + DirectML)
+        shell: pwsh
+        run: |
+          $ortRoot = (Resolve-Path packages/onnxruntime-directml).Path
+          $dmlRoot = (Resolve-Path packages/directml).Path
+          cmake -S . -B build -A x64 -DARS1_ENABLE_ONNXRUNTIME=ON "-DORT_ROOT=$ortRoot" "-DDML_ROOT=$dmlRoot"
 
       - name: Build Release
         run: cmake --build build --config Release --parallel
