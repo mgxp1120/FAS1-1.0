@@ -568,12 +568,19 @@ bool RunRlfnBenchmark(
     ars1::LogInfo(std::string("RLFN benchmark provider: ") + runtime.GetProviderName() +
         ". Timings cover ONNX inference only; capture, staging readback, upload and presentation are excluded.");
 
-    constexpr uint32_t sizes[][2] = {
-        { 160, 90 },
+    constexpr uint32_t x2Sizes[][2] = {
         { 240, 135 },
         { 320, 180 },
         { 480, 270 },
+        { 960, 540 }, // 1080p target half-resolution
     };
+    constexpr uint32_t x4Sizes[][2] = {
+        { 160, 90 },
+        { 240, 135 },
+        { 320, 180 },
+        { 480, 270 }, // 1080p target quarter-resolution
+    };
+    const auto& sizes = runtime.GetScale() == 2u ? x2Sizes : x4Sizes;
     for (const auto& size : sizes) {
         const uint32_t width = size[0];
         const uint32_t height = size[1];
