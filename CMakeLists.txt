@@ -9,24 +9,30 @@ project(ARS1
 
 option(ARS1_ENABLE_ONNXRUNTIME "Build the native RLFN ONNX Runtime backend" OFF)
 set(ORT_ROOT "" CACHE PATH "Root of the extracted Microsoft.ML.OnnxRuntime.DirectML NuGet package")
+set(DML_ROOT "" CACHE PATH "Root of the extracted Microsoft.AI.DirectML NuGet package")
 
 if(ARS1_ENABLE_ONNXRUNTIME)
-    if(NOT WIN32 OR NOT ORT_ROOT)
-        message(FATAL_ERROR "ARS1_ENABLE_ONNXRUNTIME requires Windows and -DORT_ROOT=<DirectML NuGet package directory>.")
+    if(NOT WIN32 OR NOT ORT_ROOT OR NOT DML_ROOT)
+        message(FATAL_ERROR "ARS1_ENABLE_ONNXRUNTIME requires Windows, ORT_ROOT, and DML_ROOT.")
     endif()
     find_path(ARS1_ORT_INCLUDE_DIR onnxruntime_cxx_api.h
         PATHS "${ORT_ROOT}/build/native/include" NO_DEFAULT_PATH)
+    find_path(ARS1_ORT_DML_INCLUDE_DIR dml_provider_factory.h
+        PATHS "${ORT_ROOT}/build/native/include/onnxruntime/core/providers/dml"
+              "${ORT_ROOT}/build/native/include" NO_DEFAULT_PATH)
+    find_path(ARS1_DML_INCLUDE_DIR DirectML.h
+        PATHS "${DML_ROOT}/include" NO_DEFAULT_PATH)
     find_library(ARS1_ORT_LIBRARY onnxruntime
-        PATHS "${ORT_ROOT}/build/native/lib/netstandard2.0" "${ORT_ROOT}/build/native/lib/win-x64" NO_DEFAULT_PATH)
+        PATHS "${ORT_ROOT}/runtimes/win-x64/native" NO_DEFAULT_PATH)
     set(ARS1_ORT_RUNTIME_DIR "${ORT_ROOT}/runtimes/win-x64/native")
-    if(NOT ARS1_ORT_INCLUDE_DIR OR NOT ARS1_ORT_LIBRARY OR
-       NOT EXISTS "${ARS1_ORT_RUNTIME_DIR}/onnxruntime.dll")
-        message(FATAL_ERROR "Could not locate ONNX Runtime headers, import library, or win-x64 runtime DLLs under ORT_ROOT=${ORT_ROOT}.")
+    set(ARS1_DML_RUNTIME "${DML_ROOT}/bin/x64-win/DirectML.dll")
+    if(NOT ARS1_ORT_INCLUDE_DIR OR NOT ARS1_ORT_DML_INCLUDE_DIR OR
+       NOT ARS1_DML_INCLUDE_DIR OR NOT ARS1_ORT_LIBRARY OR
+       NOT EXISTS "${ARS1_ORT_RUNTIME_DIR}/onnxruntime.dll" OR
+       NOT EXISTS "${ARS1_DML_RUNTIME}")
+        message(FATAL_ERROR "Could not locate ONNX Runtime / DirectML headers, libraries, or runtime DLLs. Check ORT_ROOT and DML_ROOT.")
     endif()
     file(GLOB ARS1_ORT_RUNTIME_DLLS "${ARS1_ORT_RUNTIME_DIR}/*.dll")
-    if(NOT ARS1_ORT_RUNTIME_DLLS)
-        message(FATAL_ERROR "No ONNX Runtime runtime DLLs found in ${ARS1_ORT_RUNTIME_DIR}.")
-    endif()
 endif()
 
 if(NOT WIN32)
@@ -194,7 +200,10 @@ target_link_libraries(ARS1 PRIVATE
 
 if(ARS1_ENABLE_ONNXRUNTIME)
     target_compile_definitions(ARS1 PRIVATE ARS1_HAS_ONNXRUNTIME=1)
-    target_include_directories(ARS1 PRIVATE "${ARS1_ORT_INCLUDE_DIR}")
+    target_include_directories(ARS1 PRIVATE
+        "${ARS1_ORT_INCLUDE_DIR}"
+        "${ARS1_ORT_DML_INCLUDE_DIR}"
+        "${ARS1_DML_INCLUDE_DIR}")
     target_link_libraries(ARS1 PRIVATE "${ARS1_ORT_LIBRARY}")
     foreach(ort_dll IN LISTS ARS1_ORT_RUNTIME_DLLS)
         add_custom_command(TARGET ARS1 POST_BUILD
@@ -202,6 +211,10 @@ if(ARS1_ENABLE_ONNXRUNTIME)
                 "${ort_dll}" "$<TARGET_FILE_DIR:ARS1>"
             VERBATIM)
     endforeach()
+    add_custom_command(TARGET ARS1 POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${ARS1_DML_RUNTIME}" "$<TARGET_FILE_DIR:ARS1>"
+        VERBATIM)
 endif()
 
 set_target_properties(ARS1 PROPERTIES
