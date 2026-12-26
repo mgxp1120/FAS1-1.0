@@ -131,6 +131,7 @@ set(ARS1_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/D3DInteropSelfTest.cpp"
 )
 
 set(ARS1_HEADERS
@@ -143,6 +144,7 @@ set(ARS1_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/D3DInteropSelfTest.h"
 )
 
 add_executable(ARS1
@@ -188,6 +190,7 @@ endif()
 
 target_link_libraries(ARS1 PRIVATE
     d3d11
+    d3d12
     dxgi
     d3dcompiler
     magnification
