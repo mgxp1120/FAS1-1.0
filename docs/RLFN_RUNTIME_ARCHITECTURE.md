@@ -179,8 +179,10 @@ The current render integration is a correctness-first CPU staging bridge:
    into NCHW RGB float32 values.
 3. A bounded single-flight worker runs the resident ONNX Runtime DirectML
    session. New captures are dropped while inference is busy.
-4. The x4 output is validated, converted to RGBA bytes, and uploaded into a
-   D3D11 texture.
+4. The worker validates the model tensor and converts NCHW float32 output
+   into interleaved RGBA8 on its background thread. The render thread only swaps
+   the completed byte buffer and uploads it into a D3D11 texture, avoiding a
+   full-frame per-pixel conversion on the render thread.
 5. The output is fitted to the viewport if needed, optionally sharpened by
    RCAS, and presented.
 6. The last valid AI output remains visible while the next inference runs.
@@ -190,7 +192,10 @@ The current render integration is a correctness-first CPU staging bridge:
    processing fails. A fresh valid AI result automatically re-enables RLFN.
 
 The path still reads the reduced frame back to CPU and uploads the inference
-result back to D3D11. It is not GPU-resident or zero-copy. The model input has a
+result back to D3D11. It is not GPU-resident or zero-copy. The model output
+conversion now runs on the inference worker; the render thread no longer
+walks every output pixel to convert the NCHW tensor to RGBA8. The D3D11 upload
+itself remains on the render thread and is still a measured optimization target. The model input has a
 1-megapixel guard, and inference throughput determines how often a new AI frame
 can be presented. The launcher now exposes RLFN as **experimental**, after a
 warning/confirmation prompt; this does not mean performance or physical-GPU
@@ -203,6 +208,22 @@ DML1 API. The DML external-resource test wraps caller-owned D3D12 input/output
 buffers with `CreateGPUAllocationFromD3DResource` and binds them as DML OrtValues.
 This separate diagnostic path currently uses CPU upload/readback; it is not
 the game renderer's resource path.
+
+### Render-thread hitch reduction and frame-cadence telemetry
+
+The first hardware test showed that the render thread consumed the complete
+NCHW output tensor and converted every pixel to RGBA8 after the worker finished.
+That loop touched millions of output values and could cause a short presentation
+hitch even though ONNX inference ran in the background. The worker now validates
+and converts its completed result to RGBA8 before publishing it. The render
+thread takes the completed byte buffer and performs the D3D11 texture upload.
+
+The renderer also reports three independent rates: successful presentations,
+new Windows.Graphics.Capture frames, and completed RLFN output frames per
+second. It reports the age of the most recently uploaded AI output and the
+worker time (inference plus CPU output conversion). This avoids treating the
+presentation loop as AI throughput. Worker smoke tests compare the converted
+RGBA8 pixels to a CPU reference and verify opaque alpha.
 
 ### Runtime profiling added after the first RX 560 test
 
