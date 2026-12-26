@@ -234,6 +234,26 @@ a zero from an idle frame as though it were a zero-millisecond inference. The
 GPU value remains the timer's non-blocking smoothed estimate, not a measurement
 of the complete frame's CPU or presentation latency.
 
+The foreground gate is process-aware: a popup or secondary top-level window
+belonging to the selected game's process is still treated as game focus. This
+avoids hiding the output when a game changes the foreground HWND for an
+in-process pause/menu dialog. Focus transitions log both the target and
+foreground HWND, PID, class and title.
+
+The one-second runtime line also reports render attempts/failures, foreground
+skip-loop count, no-image skip-loop count, failed Present calls and occluded
+Present statuses. These distinguish common freeze signatures:
+- Capture FPS continues while focus-skip loops increase: the selected game
+  process is not the foreground application.
+- Capture FPS continues while no-image loops increase: the capture SRV/cache
+  is unavailable after acquisition or resize.
+- Render attempts increase with render failures: the pipeline failed before
+  Present.
+- Render attempts increase with Present failures or occluded statuses: inspect
+  the swapchain/window presentation path.
+
+Only successful non-occluded Present calls contribute to Present FPS.
+
 ### Runtime profiling added after the first RX 560 test
 
 The native executable supports a model-only DirectML resolution sweep for
