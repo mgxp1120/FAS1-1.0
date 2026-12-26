@@ -6,6 +6,8 @@ import argparse
 import hashlib
 import os
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -36,16 +38,53 @@ def verify_checkpoint(data: bytes) -> None:
         )
 
 
-def download(destination: Path) -> None:
+def fetch_checkpoint_bytes(
+    url: str = CHECKPOINT_URL,
+    *,
+    attempts: int = 4,
+    timeout: int = 60,
+) -> bytes:
+    """Fetch the pinned checkpoint, retrying transient upstream/network errors."""
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+
     request = urllib.request.Request(
-        CHECKPOINT_URL,
+        url,
         headers={"User-Agent": "FAS1-RLFN-checkpoint-fetcher/1.0"},
     )
-    with urllib.request.urlopen(request, timeout=60) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Checkpoint download failed with HTTP {response.status}.")
-        data = response.read(EXPECTED_SIZE + 1)
+    retryable_http_statuses = {408, 429, 500, 502, 503, 504}
+    last_error: Exception | None = None
 
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Checkpoint download failed with HTTP {response.status}."
+                    )
+                return response.read(EXPECTED_SIZE + 1)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in retryable_http_statuses:
+                raise RuntimeError(
+                    f"Checkpoint download failed with non-retryable HTTP {exc.code}."
+                ) from exc
+            last_error = exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = exc
+
+        if attempt + 1 < attempts:
+            # Exponential backoff: 1s, 2s, then 4s. Avoid busy-looping when
+            # GitHub's raw-content backend is temporarily overloaded.
+            time.sleep(1.0 * (2 ** attempt))
+
+    raise RuntimeError(
+        f"Could not download the official checkpoint after {attempts} attempts: "
+        f"{last_error}"
+    ) from last_error
+
+
+def download(destination: Path) -> None:
+    data = fetch_checkpoint_bytes()
     verify_checkpoint(data)
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(
