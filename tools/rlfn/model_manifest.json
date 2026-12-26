@@ -1,0 +1,23 @@
+{
+  "name": "RLFN NTIRE x4",
+  "publisher": "ByteDance",
+  "upstream_repository": "https://github.com/bytedance/RLFN",
+  "upstream_commit": "bccfde91bf8b2de80789ec033a029e6f2a932330",
+  "checkpoint_path": "model_zoo/rlfn_ntire_x4.pth",
+  "checkpoint_url": "https://raw.githubusercontent.com/bytedance/RLFN/bccfde91bf8b2de80789ec033a029e6f2a932330/model_zoo/rlfn_ntire_x4.pth",
+  "checkpoint_size_bytes": 1294011,
+  "git_blob_sha1": "ca41d817d30da14e9da7f537a0783205be0a46c2",
+  "architecture": "RLFN_Prune",
+  "scale": 4,
+  "input": {
+    "layout": "NCHW",
+    "channels": "RGB",
+    "dtype": "float32",
+    "range": [0, 255]
+  },
+  "license": "Apache-2.0",
+  "verification": {
+    "method": "Git blob SHA-1 and exact byte-size comparison",
+    "note": "The checkpoint is verified against the pinned upstream Git object."
+  }
+}
