@@ -276,7 +276,30 @@ bool CheckRlfnRgbaParity(
     return true;
 }
 
+bool RunRlfnFreshnessSelfTest() {
+    const auto now = std::chrono::steady_clock::now();
+    const auto limit = std::chrono::milliseconds(1000);
+    const bool freshFrameAccepted =
+        ars1::UpscalerPipeline::IsSourceFrameFresh(now - std::chrono::milliseconds(999), now, limit);
+    const bool expiredFrameRejected =
+        !ars1::UpscalerPipeline::IsSourceFrameFresh(now - std::chrono::milliseconds(1001), now, limit);
+    const bool missingTimestampRejected =
+        !ars1::UpscalerPipeline::IsSourceFrameFresh({}, now, limit);
+    const bool futureTimestampRejected =
+        !ars1::UpscalerPipeline::IsSourceFrameFresh(now + std::chrono::milliseconds(1), now, limit);
+    if (!freshFrameAccepted || !expiredFrameRejected ||
+        !missingTimestampRejected || !futureTimestampRejected) {
+        ars1::LogError("RLFN source-frame freshness selftest failed.");
+        return false;
+    }
+    ars1::LogInfo("RLFN source-frame freshness selftest PASS.");
+    return true;
+}
+
 bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
+    if (!RunRlfnFreshnessSelfTest()) {
+        return false;
+    }
     ars1::RlfnRuntime cpuReference;
     if (!cpuReference.Initialize(modelPath, ars1::RlfnExecutionProvider::Cpu)) {
         ars1::LogError("RLFN pipeline smoke test could not initialize the CPU reference session.");
@@ -367,7 +390,12 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         return false;
     }
 
-    if (!pipeline.InitializeRlfn(modelPath, ars1::RlfnExecutionProvider::DirectML)) {
+    // The CI software adapter can take tens of seconds per inference. This
+    // synthetic smoke test validates DML/CPU image parity, not live freshness;
+    // the production game path keeps the default one-second source-frame limit.
+    if (!pipeline.InitializeRlfn(
+            modelPath, ars1::RlfnExecutionProvider::DirectML,
+            std::chrono::minutes(3))) {
         ars1::LogError("RLFN pipeline smoke test could not initialize DirectML.");
         return false;
     }
