@@ -37,6 +37,11 @@ public:
 
 class UpscalerPipeline {
 public:
+    static bool IsSourceFrameFresh(
+        std::chrono::steady_clock::time_point capturedAt,
+        std::chrono::steady_clock::time_point now,
+        std::chrono::milliseconds maxAge) noexcept;
+
     UpscalerPipeline() = default;
     ~UpscalerPipeline();
 
@@ -44,7 +49,10 @@ public:
     UpscalerPipeline& operator=(const UpscalerPipeline&) = delete;
 
     bool Initialize(ID3D11Device* device, ID3D11SamplerState* linearClampSampler);
-    bool InitializeRlfn(const std::wstring& modelPath, RlfnExecutionProvider provider);
+    bool InitializeRlfn(
+        const std::wstring& modelPath,
+        RlfnExecutionProvider provider,
+        std::chrono::milliseconds maxSourceFrameAge = std::chrono::milliseconds(1000));
     double GetRlfnOutputAgeMs() const noexcept;
     void Shutdown();
 
@@ -151,6 +159,7 @@ private:
     uint32_t m_rlfnOutputHeight = 0;
     bool m_hasRlfnOutput = false;
     std::chrono::steady_clock::time_point m_rlfnOutputTimestamp{};
+    std::chrono::milliseconds m_rlfnMaxSourceFrameAge{ 1000 };
     bool m_rlfnStaleFallbackLogged = false;
     uint32_t m_rlfnConsecutiveFailures = 0;
     uint64_t m_rlfnStaleResultsDropped = 0;
