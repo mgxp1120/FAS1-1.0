@@ -252,6 +252,14 @@ bool UpscalerPipeline::EnsureWorkingTextures(uint32_t width, uint32_t height) {
     return true;
 }
 
+double UpscalerPipeline::GetRlfnOutputAgeMs() const noexcept {
+    if (m_rlfnOutputTimestamp.time_since_epoch().count() == 0) {
+        return -1.0;
+    }
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - m_rlfnOutputTimestamp).count();
+}
+
 void UpscalerPipeline::Shutdown() {
     m_gpuTimer.Shutdown();
     m_rlfnWorker.Stop();
@@ -785,7 +793,6 @@ bool UpscalerPipeline::RenderFrame(
     const AppConfig& config,
     FrameTimings& timings) {
     timings.aiFrameProduced = false;
-    timings.aiOutputAgeMs = 0.0;
     if (!context || !captureSrv || !backBufferRtv || !m_presentVs || !m_presentPs) {
         return false;
     }
@@ -824,15 +831,9 @@ bool UpscalerPipeline::RenderFrame(
             LogError(aiError);
         }
         constexpr auto kMaxRlfnOutputAge = std::chrono::milliseconds(1000);
-        const auto outputAge = m_rlfnOutputTimestamp.time_since_epoch().count() != 0
-            ? std::chrono::steady_clock::now() - m_rlfnOutputTimestamp
-            : std::chrono::steady_clock::duration::max();
-        timings.aiOutputAgeMs = m_rlfnOutputTimestamp.time_since_epoch().count() != 0
-            ? std::chrono::duration<double, std::milli>(outputAge).count()
-            : 0.0;
         const bool hasFreshOutput = hasUsableOutput &&
             m_rlfnOutputTimestamp.time_since_epoch().count() != 0 &&
-            outputAge <= kMaxRlfnOutputAge;
+            (std::chrono::steady_clock::now() - m_rlfnOutputTimestamp) <= kMaxRlfnOutputAge;
 
         if (!hasFreshOutput) {
             // Never freeze the game indefinitely on an old AI result. Keep the
