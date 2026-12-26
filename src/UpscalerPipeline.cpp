@@ -165,6 +165,8 @@ bool UpscalerPipeline::InitializeRlfn(
         LogError("RLFN initialization requires an initialized D3D11 pipeline.");
         return false;
     }
+    m_rlfnConsecutiveFailures = 0;
+    m_rlfnDisabledForSession = false;
     if (!m_rlfnRuntime.Initialize(modelPath, provider, m_device)) {
         return false;
     }
@@ -273,6 +275,8 @@ void UpscalerPipeline::Shutdown() {
     m_hasRlfnOutput = false;
     m_rlfnOutputTimestamp = {};
     m_rlfnStaleFallbackLogged = false;
+    m_rlfnConsecutiveFailures = 0;
+    m_rlfnDisabledForSession = false;
 
     m_outputUav = nullptr;
     m_outputSrv = nullptr;
@@ -407,6 +411,9 @@ bool UpscalerPipeline::RunRlfnInference(
         error = "RLFN backend is not initialized or received an invalid frame.";
         return false;
     }
+    if (m_rlfnDisabledForSession) {
+        return false;
+    }
 
     bool newOutputReady = false;
     uint32_t completedInputWidth = 0;
@@ -416,9 +423,18 @@ bool UpscalerPipeline::RunRlfnInference(
             m_rlfnOutput, completedInputWidth, completedInputHeight,
             workerError, inferenceMs)) {
         if (!workerError.empty()) {
-            error = workerError;
+            ++m_rlfnConsecutiveFailures;
+            if (m_rlfnConsecutiveFailures >= 3u) {
+                m_rlfnDisabledForSession = true;
+                m_rlfnOutputTimestamp = {};
+                error = "RLFN disabled for this session after three consecutive inference failures: " +
+                    workerError;
+            } else {
+                error = workerError;
+            }
             return m_hasRlfnOutput;
         }
+        m_rlfnConsecutiveFailures = 0;
         if (completedInputWidth == 0 || completedInputHeight == 0) {
             error = "RLFN worker returned invalid output dimensions.";
             return m_hasRlfnOutput;
