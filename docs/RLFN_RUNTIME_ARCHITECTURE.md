@@ -144,6 +144,23 @@ buffers with `CreateGPUAllocationFromD3DResource` and binds them as DML OrtValue
 This separate diagnostic path currently uses CPU upload/readback; it is not
 the game renderer's resource path.
 
+### Runtime profiling added after the first RX 560 test
+
+The native executable now supports a model-only DirectML resolution sweep:
+
+```powershell
+.\ARS1.exe --rlfn-benchmark .\models\rlfn_ntire_x4.onnx --rlfn-provider dml
+```
+
+It measures warm DirectML inference at 160x90, 240x135, 320x180 and
+480x270, using the median of three runs after one warm-up. It reports the x4
+output size and inference-only throughput. This is deliberately not presented
+as end-to-end game FPS: it excludes capture, GPU readback, tensor conversion,
+output upload, RCAS and presentation. The live path also logs the actual
+capture/frame/model/viewport dimensions and the first completed inference time
+to ARS1.log. These measurements are intended to guide the next model and
+pipeline decision on the real target GPU instead of guessing at an input size.
+
 ### Windows CI evidence
 
 The Windows CI build passes shader compilation, native CPU inference, DirectML
