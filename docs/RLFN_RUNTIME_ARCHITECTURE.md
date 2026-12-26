@@ -45,9 +45,13 @@ GPU-to-GPU resource bridge rather than downloading every captured frame to
 system memory:
 
 1. Create a dedicated, single-mip D3D11 shared texture for the preprocessed
-   input. AMD's guide uses `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` and recommends
-   `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX`; the captured WGC surface itself must
-   not be assumed shareable.
+   input. For the fence-only D3D11/D3D12 handoff used by FAS1, use an NT shared
+   handle and do not set `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX`. That flag
+   requires every participating device to call `IDXGIKeyedMutex::AcquireSync`
+   before access and `ReleaseSync` afterward; D3D12 does not expose keyed
+   mutex operations directly. Do not mix keyed-mutex ownership with the
+   fence-only protocol. The captured WGC surface itself must not be assumed
+   shareable.
 2. Create or obtain the D3D12 device for the same DXGI adapter as the D3D11
    device. Create the DML device and compute queue from that D3D12 device, then
    initialize ONNX Runtime through its DML1 provider API.
