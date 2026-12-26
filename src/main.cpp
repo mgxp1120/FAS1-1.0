@@ -250,6 +250,14 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         return false;
     }
     cpuReference.Shutdown();
+    const std::size_t expectedOutputPlane =
+        static_cast<std::size_t>(kOutputWidth) * kOutputHeight;
+    if (expectedCpuOutput.size() != expectedOutputPlane * 3u ||
+        !std::all_of(expectedCpuOutput.begin(), expectedCpuOutput.end(),
+            [](float value) { return std::isfinite(value); })) {
+        ars1::LogError("RLFN CPU reference produced an invalid or non-finite output tensor.");
+        return false;
+    }
 
     if (!pipeline.InitializeRlfn(modelPath, ars1::RlfnExecutionProvider::DirectML)) {
         ars1::LogError("RLFN pipeline smoke test could not initialize DirectML.");
@@ -363,6 +371,7 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         ars1::LogError("RLFN pipeline did not present the temporary FSR fallback before the first AI frame.");
         return false;
     }
+    ars1::LogInfo("RLFN pre-inference FSR fallback: PASS.");
     if (!rendered) {
         ars1::LogError("RLFN end-to-end pipeline smoke test timed out before presenting an AI frame.");
         return false;
@@ -516,6 +525,7 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         ars1::LogError("RLFN RCAS smoke test produced an invalid sharpened frame.");
         return false;
     }
+    ars1::LogInfo("RLFN RCAS post-processing smoke test: PASS.");
 
     char report[192]{};
     std::snprintf(
