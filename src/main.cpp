@@ -174,9 +174,6 @@ bool CheckRlfnTensorParity(
         return false;
     }
     ars1::LogInfo(report);
-    if (reusedCachedFrame) {
-        ars1::LogInfo("RLFN cached-frame presentation while inference was busy: PASS.");
-    }
     return true;
 }
 
@@ -406,6 +403,9 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         kSourceWidth, kSourceHeight, kOutputWidth, kOutputHeight, completedInferenceMs,
         centerR, centerG, centerB, centerA);
     ars1::LogInfo(report);
+    if (reusedCachedFrame) {
+        ars1::LogInfo("RLFN cached-frame presentation while inference was busy: PASS.");
+    }
     return true;
 }
 
