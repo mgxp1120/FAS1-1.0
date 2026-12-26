@@ -167,6 +167,7 @@ bool UpscalerPipeline::InitializeRlfn(
         return false;
     }
     m_rlfnConsecutiveFailures = 0;
+    m_rlfnStaleResultsDropped = 0;
     m_rlfnDisabledForSession = false;
     if (!m_rlfnRuntime.Initialize(modelPath, provider, m_device)) {
         return false;
@@ -272,6 +273,7 @@ void UpscalerPipeline::Shutdown() {
         slot.stagingTexture = nullptr;
         slot.completionQuery = nullptr;
         slot.pending = false;
+        slot.capturedAt = {};
     }
     m_rlfnOutputSrv = nullptr;
     m_rlfnOutputTex = nullptr;
@@ -284,6 +286,7 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnOutputTimestamp = {};
     m_rlfnStaleFallbackLogged = false;
     m_rlfnConsecutiveFailures = 0;
+    m_rlfnStaleResultsDropped = 0;
     m_rlfnDisabledForSession = false;
 
     m_outputUav = nullptr;
@@ -431,10 +434,11 @@ bool UpscalerPipeline::RunRlfnInference(
 
     uint32_t completedInputWidth = 0;
     uint32_t completedInputHeight = 0;
+    std::chrono::steady_clock::time_point completedCapturedAt{};
     std::string workerError;
     if (m_rlfnWorker.TryTakeCompleted(
             m_rlfnRgba, completedInputWidth, completedInputHeight,
-            workerError, workerMs, &m_rlfnInput)) {
+            workerError, workerMs, completedCapturedAt, &m_rlfnInput)) {
         if (!workerError.empty()) {
             ++m_rlfnConsecutiveFailures;
             if (m_rlfnConsecutiveFailures >= 3u) {
@@ -448,6 +452,23 @@ bool UpscalerPipeline::RunRlfnInference(
             return m_hasRlfnOutput;
         }
         m_rlfnConsecutiveFailures = 0;
+        constexpr auto kMaxRlfnSourceFrameAge = std::chrono::milliseconds(1000);
+        if (completedCapturedAt.time_since_epoch().count() == 0) {
+            error = "RLFN worker result did not carry a valid source-frame timestamp.";
+            return m_hasRlfnOutput;
+        }
+        const double sourceFrameAgeMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - completedCapturedAt).count();
+        if (sourceFrameAgeMs > static_cast<double>(kMaxRlfnSourceFrameAge.count())) {
+            ++m_rlfnStaleResultsDropped;
+            if (m_rlfnStaleResultsDropped == 1u || (m_rlfnStaleResultsDropped % 30u) == 0u) {
+                LogInfo("RLFN stale inference result discarded: source frame age " +
+                    std::to_string(sourceFrameAgeMs) + " ms exceeded " +
+                    std::to_string(kMaxRlfnSourceFrameAge.count()) + " ms (" +
+                    std::to_string(m_rlfnStaleResultsDropped) + " discarded).");
+            }
+            return m_hasRlfnOutput;
+        }
         if (completedInputWidth == 0 || completedInputHeight == 0) {
             error = "RLFN worker returned invalid output dimensions.";
             return m_hasRlfnOutput;
@@ -514,7 +535,8 @@ bool UpscalerPipeline::RunRlfnInference(
         uploadMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - uploadStart).count();
         m_hasRlfnOutput = true;
-        m_rlfnOutputTimestamp = std::chrono::steady_clock::now();
+        // Age the output from its source capture, not from inference completion.
+        m_rlfnOutputTimestamp = completedCapturedAt;
         m_rlfnStaleFallbackLogged = false;
         outputUpdated = true;
         static bool loggedFirstInference = false;
@@ -621,6 +643,7 @@ bool UpscalerPipeline::RunRlfnInference(
             slot.stagingTexture = nullptr;
             slot.completionQuery = nullptr;
             slot.pending = false;
+            slot.capturedAt = {};
             hr = m_device->CreateTexture2D(
                 &stagingDesc, nullptr, slot.stagingTexture.put());
             if (FAILED(hr)) {
@@ -666,6 +689,7 @@ bool UpscalerPipeline::RunRlfnInference(
             if (FAILED(queryHr)) {
                 LogError("RLFN asynchronous readback query failed: " + FormatHResult(queryHr));
                 slot.pending = false;
+                slot.capturedAt = {};
                 continue;
             }
             if (!newestReady || slot.sequence > newestReady->sequence) {
@@ -684,6 +708,7 @@ bool UpscalerPipeline::RunRlfnInference(
                 for (auto& slot : m_rlfnReadbackSlots) {
                     if (slot.pending && slot.sequence <= newestReady->sequence) {
                         slot.pending = false;
+                        slot.capturedAt = {};
                     }
                 }
                 return m_hasRlfnOutput;
@@ -697,6 +722,7 @@ bool UpscalerPipeline::RunRlfnInference(
                 for (auto& slot : m_rlfnReadbackSlots) {
                     if (slot.pending && slot.sequence <= newestReady->sequence) {
                         slot.pending = false;
+                        slot.capturedAt = {};
                     }
                 }
                 return m_hasRlfnOutput;
@@ -715,13 +741,20 @@ bool UpscalerPipeline::RunRlfnInference(
             }
             context->Unmap(newestReady->stagingTexture.get(), 0);
             const uint64_t consumedSequence = newestReady->sequence;
+            const auto capturedAt = newestReady->capturedAt;
             for (auto& slot : m_rlfnReadbackSlots) {
                 if (slot.pending && slot.sequence <= consumedSequence) {
                     slot.pending = false;
+                    slot.capturedAt = {};
                 }
             }
+            if (capturedAt.time_since_epoch().count() == 0) {
+                error = "RLFN readback slot lost its source-frame timestamp.";
+                return m_hasRlfnOutput;
+            }
 
-            if (!m_rlfnWorker.Submit(std::move(m_rlfnInput), aiWidth, aiHeight)) {
+            if (!m_rlfnWorker.Submit(
+                    std::move(m_rlfnInput), aiWidth, aiHeight, capturedAt)) {
                 error = "RLFN worker did not accept the newest completed asynchronous readback.";
             }
         }
@@ -744,6 +777,7 @@ bool UpscalerPipeline::RunRlfnInference(
             context->CopyResource(freeSlot->stagingTexture.get(), m_rlfnInputTex.get());
             context->End(freeSlot->completionQuery.get());
             freeSlot->sequence = ++m_rlfnReadbackSequence;
+            freeSlot->capturedAt = std::chrono::steady_clock::now();
             freeSlot->pending = true;
         }
     }
