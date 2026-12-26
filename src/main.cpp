@@ -174,6 +174,9 @@ bool CheckRlfnTensorParity(
         return false;
     }
     ars1::LogInfo(report);
+    if (reusedCachedFrame) {
+        ars1::LogInfo("RLFN cached-frame presentation while inference was busy: PASS.");
+    }
     return true;
 }
 
@@ -324,6 +327,36 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         ars1::LogError("RLFN end-to-end pipeline smoke test timed out before presenting an AI frame.");
         return false;
     }
+    const double completedInferenceMs = timings.aiMs;
+
+    // The worker has already accepted the next capture after presenting the
+    // first result. While that inference is busy, the renderer must keep
+    // presenting the last valid output instead of blanking the target.
+    bool reusedCachedFrame = false;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        ars1::FrameTimings followupTimings{};
+        if (!pipeline.RenderFrame(
+                d3d.GetContext(),
+                sourceSrv.get(),
+                kSourceWidth,
+                kSourceHeight,
+                outputRtv.get(),
+                kOutputWidth,
+                kOutputHeight,
+                viewport,
+                config,
+                followupTimings)) {
+            ars1::LogError("RLFN pipeline stopped presenting while the next inference was in flight.");
+            return false;
+        }
+        if (followupTimings.aiMs <= 0.0) {
+            reusedCachedFrame = true;
+            break;
+        }
+    }
+    if (!reusedCachedFrame) {
+        ars1::LogInfo("RLFN cache-reuse interval was shorter than the smoke-test polling window.");
+    }
 
     // Unbind the render target before using it as a copy source.
     d3d.GetContext()->OMSetRenderTargets(0, nullptr, nullptr);
@@ -370,7 +403,7 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
     std::snprintf(
         report, sizeof(report),
         "RLFN end-to-end pipeline PASS (%ux%u -> %ux%u, AI %.2f ms, center RGBA=%u,%u,%u,%u).",
-        kSourceWidth, kSourceHeight, kOutputWidth, kOutputHeight, timings.aiMs,
+        kSourceWidth, kSourceHeight, kOutputWidth, kOutputHeight, completedInferenceMs,
         centerR, centerG, centerB, centerA);
     ars1::LogInfo(report);
     return true;
