@@ -19,6 +19,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 #include <memory>
 
@@ -281,6 +282,11 @@ int main(int argc, char** argv) {
         if (!runtime.Initialize(rlfnSelfTestModel, rlfnSelfTestProvider)) {
             return 1;
         }
+        ars1::RlfnWorker worker;
+        if (!worker.Start(&runtime)) {
+            ars1::LogError("Could not start RLFN worker for native smoke test.");
+            return 1;
+        }
 
         constexpr uint32_t testSizes[][2] = {
             { 32, 48 },
@@ -296,31 +302,51 @@ int main(int argc, char** argv) {
             for (std::size_t i = 0; i < input.size(); ++i) {
                 input[i] = static_cast<float>((i * 37u) % 256u);
             }
-
-            std::vector<float> output;
-            std::string error;
-            const auto startTime = std::chrono::steady_clock::now();
-            if (!runtime.Run(input.data(), testWidth, testHeight, output, error)) {
-                ars1::LogError(error);
+            if (!worker.Submit(input, testWidth, testHeight)) {
+                ars1::LogError("RLFN worker refused a frame while idle.");
+                worker.Stop();
                 return 1;
             }
-            const double elapsedMs = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - startTime).count();
+
+            std::vector<float> output;
+            uint32_t completedWidth = 0, completedHeight = 0;
+            std::string error;
+            double elapsedMs = 0.0;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(3);
+            bool completed = false;
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (worker.TryTakeCompleted(
+                        output, completedWidth, completedHeight, error, elapsedMs)) {
+                    completed = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (!completed || !error.empty()) {
+                ars1::LogError(error.empty() ? "RLFN worker smoke test timed out." : error);
+                worker.Stop();
+                return 1;
+            }
+
             const std::size_t expected =
-                static_cast<std::size_t>(testWidth) * 4u * testHeight * 4u * 3u;
-            if (output.size() != expected ||
+                static_cast<std::size_t>(testWidth) * 4u *
+                static_cast<std::size_t>(testHeight) * 4u * 3u;
+            if (completedWidth != testWidth || completedHeight != testHeight ||
+                output.size() != expected ||
                 !std::all_of(output.begin(), output.end(),
                     [](float value) { return std::isfinite(value); })) {
-                ars1::LogError("RLFN native smoke test returned an invalid output tensor.");
+                ars1::LogError("RLFN worker returned an invalid x4 output tensor.");
+                worker.Stop();
                 return 1;
             }
             char result[160]{};
             std::snprintf(result, sizeof(result),
-                "RLFN native smoke test PASS (%ux%u -> %ux%u, %.2f ms).",
+                "RLFN worker smoke test PASS (%ux%u -> %ux%u, %.2f ms).",
                 testWidth, testHeight, testWidth * 4u, testHeight * 4u, elapsedMs);
             ars1::LogInfo(result);
         }
-        ars1::LogInfo(std::string("RLFN native ONNX smoke tests passed using ") +
+        worker.Stop();
+        ars1::LogInfo(std::string("RLFN native worker tests passed using ") +
                       runtime.GetProviderName() + ".");
         return 0;
     }
