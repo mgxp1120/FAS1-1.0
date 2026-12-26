@@ -729,25 +729,27 @@ bool UpscalerPipeline::RenderFrame(
     m_gpuTimer.BeginFrame(context);
 
     // RLFN currently uses DirectML inference with an explicit D3D11 CPU
-    // staging bridge, then the existing bilinear GPU pass scales the x4 model
-    // output to the presentation viewport. This path favors correctness first.
+    // staging bridge, then the existing GPU passes fit the x4 output to the
+    // presentation viewport. Until the first valid AI frame arrives (or when
+    // inference temporarily fails), keep FSR1 as a visible fallback.
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Easu);
     bool upscaleOk = false;
     if (config.mode == UpscaleMode::Rlfn) {
         std::string aiError;
         double inferenceMs = 0.0;
-        const bool hasNewOutput = RunRlfnInference(
+        const bool hasUsableOutput = RunRlfnInference(
             context, captureSrv, srcWidth, srcHeight, dstW, dstH, inferenceMs, aiError);
         timings.aiMs = inferenceMs;
         if (!aiError.empty()) {
             LogError(aiError);
         }
-        if (!hasNewOutput) {
-            m_gpuTimer.EndPass(context, GpuTimer::Pass::Easu);
-            m_gpuTimer.EndFrame(context, timings);
-            return false;
-        }
-        if (m_rlfnOutputWidth == dstW && m_rlfnOutputHeight == dstH) {
+        if (!hasUsableOutput) {
+            // Do not expose a blank output while the first inference is
+            // warming up, and keep a safe display path if an AI frame fails.
+            upscaleOk = RunFsrEasuPass(
+                context, captureSrv, srcWidth, srcHeight,
+                m_intermediateUav.get(), dstW, dstH);
+        } else if (m_rlfnOutputWidth == dstW && m_rlfnOutputHeight == dstH) {
             // The x4 model already produced the exact viewport dimensions.
             // Copy into the shared intermediate texture so RCAS/present can
             // reuse the normal pipeline without an unnecessary resample pass.
