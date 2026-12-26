@@ -35,7 +35,10 @@ def load_checkpoint(path: Path):
     return checkpoint
 
 
-def verify_onnx(model, onnx_path: Path, dummy: torch.Tensor, required: bool) -> None:
+def verify_onnx(
+    model, onnx_path: Path, dummy: torch.Tensor, required: bool,
+    rtol: float, atol: float,
+) -> None:
     try:
         import onnx
     except ImportError as exc:
@@ -84,10 +87,11 @@ def verify_onnx(model, onnx_path: Path, dummy: torch.Tensor, required: bool) -> 
 
     max_abs_error = float(np.max(np.abs(torch_output - ort_output)))
     mean_abs_error = float(np.mean(np.abs(torch_output - ort_output)))
-    if not np.allclose(torch_output, ort_output, rtol=1e-3, atol=1e-3):
+    if not np.allclose(torch_output, ort_output, rtol=rtol, atol=atol):
         raise RuntimeError(
             "PyTorch/ONNX output mismatch: "
-            f"max_abs={max_abs_error:.6g}, mean_abs={mean_abs_error:.6g}"
+            f"max_abs={max_abs_error:.6g}, mean_abs={mean_abs_error:.6g}, "
+            f"rtol={rtol:g}, atol={atol:g}"
         )
     print(
         "PyTorch vs ONNX Runtime: PASS "
@@ -102,6 +106,10 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=Path("rlfn_ntire_x4.onnx"))
     parser.add_argument("--height", type=int, default=64)
     parser.add_argument("--width", type=int, default=64)
+    parser.add_argument("--rtol", type=float, default=1e-4,
+                        help="Relative tolerance for PyTorch/ONNX parity (default: 1e-4).")
+    parser.add_argument("--atol", type=float, default=2e-2,
+                        help="Absolute tolerance for PyTorch/ONNX parity in 0..255 units (default: 0.02).")
     parser.add_argument(
         "--verify-runtime",
         action="store_true",
@@ -116,6 +124,8 @@ def main() -> int:
         parser.error(f"Checkpoint not found: {weights}")
     if args.height < 16 or args.width < 16:
         parser.error("Input dimensions must be at least 16 pixels")
+    if args.rtol < 0 or args.atol < 0:
+        parser.error("Parity tolerances must be non-negative")
 
     sys.path.insert(0, str(root))
     from model.rlfn_ntire import RLFN_Prune
@@ -159,9 +169,11 @@ def main() -> int:
             dynamo=False,
         )
 
-    verify_onnx(model, output, dummy, args.verify_runtime)
+    verify_onnx(model, output, dummy, args.verify_runtime, args.rtol, args.atol)
     print(f"Exported: {output}")
     print("Contract: NCHW float32 RGB, input range 0..255, spatial scale 4x.")
+    if args.verify_runtime:
+        print(f"Parity tolerances: rtol={args.rtol:g}, atol={args.atol:g} (0..255 pixel units).")
     return 0
 
 
