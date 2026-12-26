@@ -254,6 +254,11 @@ Present statuses. These distinguish common freeze signatures:
 
 Only successful non-occluded Present calls contribute to Present FPS.
 
+Pipeline failures emit a rate-limited `RenderFrame failed at ...` diagnostic
+with source and viewport dimensions. This distinguishes resource allocation,
+invalid inputs, the upscale/fallback pass, and RCAS failures without filling
+the log with one error per captured frame.
+
 ### Runtime profiling added after the first RX 560 test
 
 The native executable supports a model-only DirectML resolution sweep for
