@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <new>
 #include <cstdint>
 #include <cstdlib>
 #include <chrono>
@@ -437,7 +438,12 @@ bool UpscalerPipeline::RunRlfnInference(
         // Convert and validate the complete tensor before replacing the
         // currently displayed texture. If a worker result is malformed,
         // the last good frame remains available for presentation.
-        m_rlfnRgba.resize(outputPlaneSize * 4u);
+        try {
+            m_rlfnRgba.resize(outputPlaneSize * 4u);
+        } catch (const std::bad_alloc&) {
+            error = "Not enough system memory to convert the RLFN output frame.";
+            return m_hasRlfnOutput;
+        }
         auto toByte = [](float value, uint8_t& out) -> bool {
             if (!std::isfinite(value)) {
                 return false;
@@ -611,6 +617,14 @@ bool UpscalerPipeline::RunRlfnInference(
         m_rlfnStagingFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 
+    const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
+    try {
+        m_rlfnInput.resize(planeSize * 3u);
+    } catch (const std::bad_alloc&) {
+        error = "Not enough system memory to prepare the RLFN input tensor.";
+        return m_hasRlfnOutput;
+    }
+
     // Diagnostic bridge reads back only the reduced model input, not the full
     // captured frame. GPU-resident D3D11/D3D12 interop remains future work.
     context->CopyResource(m_rlfnStagingTex.get(), m_rlfnInputTex.get());
@@ -620,9 +634,6 @@ bool UpscalerPipeline::RunRlfnInference(
         error = "Could not map RLFN pre-downscale readback texture: " + FormatHResult(hr);
         return m_hasRlfnOutput;
     }
-
-    const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
-    m_rlfnInput.resize(planeSize * 3u);
     const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
     for (uint32_t y = 0; y < aiHeight; ++y) {
         const auto* row = pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
