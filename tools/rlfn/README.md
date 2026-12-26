@@ -51,6 +51,16 @@ python tools/rlfn/infer_image.py --model assets\models\rlfn_ntire_x4.onnx --inpu
 Add --provider DmlExecutionProvider only if that provider is listed by
 ONNX Runtime on the machine.
 
+## 5. Benchmark inference
+
+```powershell
+python tools/rlfn/benchmark.py --model assets\models\rlfn_ntire_x4.onnx --input C:\captures\subnautica_960x540.png --provider DmlExecutionProvider --warmup 5 --iterations 30
+```
+
+Use CPUExecutionProvider if DirectML is not available. The reported FPS is
+model-inference-only throughput. It excludes capture, GPU resource transfers,
+post-processing and presentation, so it is not the game's final FPS.
+
 ## Integration constraints
 
 - The upstream checkpoint is x4: 960x540 becomes 3840x2160. Presenting at
