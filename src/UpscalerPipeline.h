@@ -125,6 +125,7 @@ private:
         winrt::com_ptr<ID3D11Texture2D> stagingTexture;
         winrt::com_ptr<ID3D11Query> completionQuery;
         bool pending = false;
+        uint64_t sequence = 0;
     };
 
     // RLFN uses a small asynchronous readback ring. Event queries prevent the
@@ -135,6 +136,7 @@ private:
     winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnInputSrv;
     winrt::com_ptr<ID3D11UnorderedAccessView> m_rlfnInputUav;
     std::array<RlfnReadbackSlot, 2> m_rlfnReadbackSlots;
+    uint64_t m_rlfnReadbackSequence = 0;
     winrt::com_ptr<ID3D11Texture2D> m_rlfnOutputTex;
     winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnOutputSrv;
     uint32_t m_rlfnInputWidth = 0;
