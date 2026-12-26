@@ -254,15 +254,27 @@ bool RlfnRuntime::Run(
             static_cast<std::size_t>(inputCount64),
             inputShape.data(), inputShape.size());
 
+        // Bind the model output directly to the worker-owned vector. The previous
+        // Run() overload allocated an ORT output tensor and then copied the entire
+        // NCHW frame into this vector, adding another full-frame CPU memory pass.
+        output.resize(static_cast<std::size_t>(outputCount64));
+        const std::array<int64_t, 4> outputShape{
+            1, 3, static_cast<int64_t>(outputHeight), static_cast<int64_t>(outputWidth)};
+        auto outputTensor = Ort::Value::CreateTensor<float>(
+            memoryInfo, output.data(), output.size(),
+            outputShape.data(), outputShape.size());
+
         const char* inputNames[] = { m_inputName.c_str() };
         const char* outputNames[] = { m_outputName.c_str() };
-        auto outputs = m_session->Run(
-            Ort::RunOptions{ nullptr }, inputNames, &inputTensor, 1, outputNames, 1);
-        if (outputs.size() != 1 || !outputs[0].IsTensor()) {
+        m_session->Run(
+            Ort::RunOptions{ nullptr },
+            inputNames, &inputTensor, 1,
+            outputNames, &outputTensor, 1);
+
+        if (!outputTensor.IsTensor()) {
             throw std::runtime_error("RLFN returned an invalid output value.");
         }
-
-        auto outputInfo = outputs[0].GetTensorTypeAndShapeInfo();
+        const auto outputInfo = outputTensor.GetTensorTypeAndShapeInfo();
         const std::array<int64_t, 4> expectedShape{
             1, 3, static_cast<int64_t>(outputHeight), static_cast<int64_t>(outputWidth)};
         const auto actualShape = outputInfo.GetShape();
@@ -273,9 +285,6 @@ bool RlfnRuntime::Run(
                     << outputHeight << "," << outputWidth << "].";
             throw std::runtime_error(message.str());
         }
-
-        const float* values = outputs[0].GetTensorData<float>();
-        output.assign(values, values + static_cast<std::size_t>(outputCount64));
         return true;
     } catch (const Ort::Exception& ex) {
         error = std::string("RLFN inference failed: ") + ex.what();
