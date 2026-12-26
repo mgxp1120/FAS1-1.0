@@ -261,7 +261,11 @@ upload, and the live FSR1 fallback keeps using the newest captured game frame.
 The log reports `RLFN stale inference result discarded` with source-frame age.
 This prevents a slow inference that began on a pause/menu frame from replacing
 the live game image seconds later. The worker selftest verifies exact timestamp
-round-trip together with input-buffer recycling.
+round-trip together with input-buffer recycling. A separate freshness unit test
+covers the live one-second boundary, missing timestamps and future timestamps.
+Only the synthetic full-frame parity test overrides the limit to three minutes,
+because Microsoft Basic Render Driver can take tens of seconds per DirectML
+inference; the launcher/game path always uses the default one-second limit.
 
 When an output is repeatedly stale on a slower GPU, the pipeline reduces the
 model input resolution for subsequent inferences: 100% -> 66.7% -> 50% of the
