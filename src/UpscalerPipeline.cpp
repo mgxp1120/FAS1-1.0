@@ -409,6 +409,12 @@ bool UpscalerPipeline::RenderFrame(
     if (dstViewport.width <= 0 || dstViewport.height <= 0) {
         return false;
     }
+    // Never silently route an AI request through FSR or bilinear.
+    // The RLFN runtime remains gated until its ONNX/GPU backend is ready.
+    if (config.mode == UpscaleMode::Rlfn) {
+        LogError("RLFN mode reached the render pipeline without an initialized AI backend.");
+        return false;
+    }
 
     const uint32_t dstW = static_cast<uint32_t>(dstViewport.width);
     const uint32_t dstH = static_cast<uint32_t>(dstViewport.height);
