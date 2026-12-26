@@ -206,14 +206,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         addLabel(24, 58, 420, L"Janela do jogo");
         g_windowCombo = ::CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             CBS_DROPDOWNLIST | WS_VSCROLL, 24, 82, 472, 220, hwnd,
-            reinterpret_cast<HMENU>(ID_WINDOW), nullptr, nullptr);
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_WINDOW)), nullptr, nullptr);
         ::SendMessageW(g_windowCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         addButton(ID_REFRESH, 384, 48, 112, L"Atualizar lista");
 
         addLabel(24, 126, 210, L"Modo de upscaling");
         g_modeCombo = ::CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             CBS_DROPDOWNLIST, 24, 150, 220, 120, hwnd,
-            reinterpret_cast<HMENU>(ID_MODE), nullptr, nullptr);
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MODE)), nullptr, nullptr);
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Quality (FSR 1)"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Performance (Bilinear)"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN x4) - em integração"));
@@ -224,18 +224,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         addLabel(24, 226, 472, L"RLFN: modo experimental; ainda não habilitado para jogos.");
         g_sharpnessEdit = ::CreateWindowW(L"EDIT", L"0.40", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             WS_BORDER | ES_AUTOHSCROLL, 270, 150, 100, 26, hwnd,
-            reinterpret_cast<HMENU>(ID_SHARPNESS), nullptr, nullptr);
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SHARPNESS)), nullptr, nullptr);
         ::SendMessageW(g_sharpnessEdit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         g_aspectCheck = ::CreateWindowW(L"BUTTON", L"Preservar proporção (barras pretas)",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 24, 194, 300, 24,
-            hwnd, reinterpret_cast<HMENU>(ID_ASPECT), nullptr, nullptr);
+            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_ASPECT)), nullptr, nullptr);
         ::SendMessageW(g_aspectCheck, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         g_startButton = addButton(ID_START, 24, 264, 150, L"Iniciar upscaling");
         g_stopButton = addButton(ID_STOP, 184, 264, 110, L"Parar");
         g_status = ::CreateWindowW(L"STATIC", L"Carregando janelas...",
-            WS_CHILD | WS_VISIBLE, 24, 314, 472, 42, hwnd, reinterpret_cast<HMENU>(ID_STATUS), nullptr, nullptr);
+            WS_CHILD | WS_VISIBLE, 24, 314, 472, 42, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STATUS)), nullptr, nullptr);
         ::SendMessageW(g_status, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         ::SendMessageW(g_aspectCheck, BM_SETCHECK, BST_CHECKED, 0);
         RefreshWindows();
