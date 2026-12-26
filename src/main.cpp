@@ -278,26 +278,45 @@ int main(int argc, char** argv) {
         if (!runtime.Initialize(rlfnSelfTestModel, rlfnSelfTestProvider)) {
             return 1;
         }
-        constexpr uint32_t testWidth = 32;
-        constexpr uint32_t testHeight = 48;
-        std::vector<float> input(static_cast<std::size_t>(testWidth) * testHeight * 3u);
-        for (std::size_t i = 0; i < input.size(); ++i) {
-            input[i] = static_cast<float>((i * 37u) % 256u);
+
+        constexpr uint32_t testSizes[][2] = {
+            { 32, 48 },
+            { 64, 64 },
+            { 48, 80 },
+        };
+        for (const auto& size : testSizes) {
+            const uint32_t testWidth = size[0];
+            const uint32_t testHeight = size[1];
+            std::vector<float> input(static_cast<std::size_t>(testWidth) * testHeight * 3u);
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                input[i] = static_cast<float>((i * 37u) % 256u);
+            }
+
+            std::vector<float> output;
+            std::string error;
+            const auto startTime = std::chrono::steady_clock::now();
+            if (!runtime.Run(input.data(), testWidth, testHeight, output, error)) {
+                ars1::LogError(error);
+                return 1;
+            }
+            const double elapsedMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - startTime).count();
+            const std::size_t expected =
+                static_cast<std::size_t>(testWidth) * 4u * testHeight * 4u * 3u;
+            if (output.size() != expected ||
+                !std::all_of(output.begin(), output.end(),
+                    [](float value) { return std::isfinite(value); })) {
+                ars1::LogError("RLFN native smoke test returned an invalid output tensor.");
+                return 1;
+            }
+            char result[160]{};
+            std::snprintf(result, sizeof(result),
+                "RLFN native smoke test PASS (%ux%u -> %ux%u, %.2f ms).",
+                testWidth, testHeight, testWidth * 4u, testHeight * 4u, elapsedMs);
+            ars1::LogInfo(result);
         }
-        std::vector<float> output;
-        std::string error;
-        if (!runtime.Run(input.data(), testWidth, testHeight, output, error)) {
-            ars1::LogError(error);
-            return 1;
-        }
-        const std::size_t expected = static_cast<std::size_t>(testWidth) * 4u * testHeight * 4u * 3u;
-        if (output.size() != expected ||
-            !std::all_of(output.begin(), output.end(), [](float value) { return std::isfinite(value); })) {
-            ars1::LogError("RLFN native smoke test returned an invalid output tensor.");
-            return 1;
-        }
-        ars1::LogInfo(std::string("RLFN native smoke test PASS (") + runtime.GetProviderName() +
-                      ", 32x48 -> 128x192, finite float32 output).");
+        ars1::LogInfo(std::string("RLFN native ONNX smoke tests passed using ") +
+                      runtime.GetProviderName() + ".");
         return 0;
     }
 
