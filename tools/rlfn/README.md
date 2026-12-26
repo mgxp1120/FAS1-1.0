@@ -107,12 +107,13 @@ size from the selected model scale. x2 uses approximately 960x540; x4 uses
 approximately 480x270. The launcher asks for confirmation because neither
 mode has been proven production-ready on every GPU or game.
 
-The runtime keeps the ONNX session alive, uses a single-flight DirectML
-worker, retains the last valid output, and falls back to FSR while the first
-AI frame is pending or when initialization fails. The D3D11 capture readback
-now uses a bounded two-slot staging ring and event queries, so the render
-thread does not immediately block on a GPU-to-CPU Map. It drops older frames
-rather than building a stale queue.
+The runtime keeps the ONNX session alive and uses a single-flight DirectML
+worker. It retains the last valid AI frame while inference is running, but
+never presents that cached frame indefinitely: after 1000 ms without a fresh
+AI result, it switches to the live FSR path until a new result is available.
+The D3D11 capture readback uses a bounded two-slot staging ring and event
+queries, so the render thread does not immediately block on a GPU-to-CPU Map.
+It drops older frames rather than building a stale queue.
 
 **Important limitation:** the current frame path is still not zero-copy. It
 uses GPU downscale, asynchronous staging readback, CPU NCHW conversion,
