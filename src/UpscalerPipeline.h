@@ -147,6 +147,8 @@ private:
     bool m_hasRlfnOutput = false;
     std::chrono::steady_clock::time_point m_rlfnOutputTimestamp{};
     bool m_rlfnStaleFallbackLogged = false;
+    uint32_t m_rlfnConsecutiveFailures = 0;
+    bool m_rlfnDisabledForSession = false;
     std::vector<float> m_rlfnInput;
     std::vector<float> m_rlfnOutput;
     std::vector<uint8_t> m_rlfnRgba;
