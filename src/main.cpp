@@ -1154,6 +1154,12 @@ int main(int argc, char** argv) {
     uint64_t framesInWindow = 0;
     uint64_t captureFramesInWindow = 0;
     uint64_t aiFramesInWindow = 0;
+    double workerMsTotal = 0.0;
+    double readbackMsTotal = 0.0;
+    double uploadMsTotal = 0.0;
+    uint64_t workerSamples = 0;
+    uint64_t readbackSamples = 0;
+    uint64_t uploadSamples = 0;
     ars1::FrameTimings timings{};
     ID3D11ShaderResourceView* lastSrv = nullptr;
     uint32_t lastW = 0, lastH = 0;
@@ -1232,6 +1238,21 @@ int main(int argc, char** argv) {
                         if (timings.aiFrameProduced) {
                             ++aiFramesInWindow;
                         }
+                        // These timings are sparse: worker/upload values exist
+                        // only when an AI result completes, while readback is
+                        // reported when a staging slot is actually mapped.
+                        if (timings.aiMs > 0.0) {
+                            workerMsTotal += timings.aiMs;
+                            ++workerSamples;
+                        }
+                        if (timings.aiReadbackMs > 0.0) {
+                            readbackMsTotal += timings.aiReadbackMs;
+                            ++readbackSamples;
+                        }
+                        if (timings.aiUploadMs > 0.0) {
+                            uploadMsTotal += timings.aiUploadMs;
+                            ++uploadSamples;
+                        }
                         cursor.Draw(d3d.GetContext(), d3d.GetBackBufferRtv(), d3d.GetLinearClampSampler(), dstVp);
                         const HRESULT hr = d3d.Present(config.useVSync);
                         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
@@ -1248,8 +1269,6 @@ int main(int argc, char** argv) {
         const double elapsedSec = std::chrono::duration<double>(now - fpsWindowStart).count();
         if (elapsedSec >= 1.0) {
             timings.outputFps = static_cast<double>(framesInWindow) / elapsedSec;
-            const char* upscaleLabel = config.mode == ars1::UpscaleMode::Quality ? "EASU" :
-                ars1::IsRlfnMode(config.mode) ? "RLFN" : "Bilinear";
             const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
             const double aiFps = static_cast<double>(aiFramesInWindow) / elapsedSec;
             const double aiOutputAgeMs = ars1::IsRlfnMode(config.mode)
@@ -1260,23 +1279,44 @@ int main(int argc, char** argv) {
             } else {
                 std::snprintf(aiAgeLabel, sizeof(aiAgeLabel), "n/a");
             }
-            char statsBuf[256]{};
+            const auto formatAverageMs = [](char* destination, size_t capacity,
+                                              double total, uint64_t samples) {
+                if (samples == 0) {
+                    std::snprintf(destination, capacity, "n/a");
+                } else {
+                    std::snprintf(destination, capacity, "%.1f", total / static_cast<double>(samples));
+                }
+            };
+            char workerLabel[24]{};
+            char readbackLabel[24]{};
+            char uploadLabel[24]{};
+            formatAverageMs(workerLabel, sizeof(workerLabel), workerMsTotal, workerSamples);
+            formatAverageMs(readbackLabel, sizeof(readbackLabel), readbackMsTotal, readbackSamples);
+            formatAverageMs(uploadLabel, sizeof(uploadLabel), uploadMsTotal, uploadSamples);
+
+            char statsBuf[384]{};
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | worker: %.1f ms | readback: %.1f ms | upload: %.1f ms | GPU: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | worker avg: %s ms (%llu) | readback avg: %s ms (%llu) | upload-call avg: %s ms (%llu) | GPU: %.2f ms",
                 timings.outputFps,
                 captureFps,
                 aiFps,
                 aiAgeLabel,
-                timings.aiMs,
-                timings.aiReadbackMs,
-                timings.aiUploadMs,
+                workerLabel, static_cast<unsigned long long>(workerSamples),
+                readbackLabel, static_cast<unsigned long long>(readbackSamples),
+                uploadLabel, static_cast<unsigned long long>(uploadSamples),
                 timings.totalGpuMs);
             ars1::LogInfo(statsBuf);
             framesInWindow = 0;
             captureFramesInWindow = 0;
             aiFramesInWindow = 0;
+            workerMsTotal = 0.0;
+            readbackMsTotal = 0.0;
+            uploadMsTotal = 0.0;
+            workerSamples = 0;
+            readbackSamples = 0;
+            uploadSamples = 0;
             fpsWindowStart = now;
         }
     }
