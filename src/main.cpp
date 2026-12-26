@@ -6,6 +6,7 @@
 #include "ShaderLibrary.h"
 #include "UpscalerPipeline.h"
 #include "RlfnRuntime.h"
+#include "D3DInteropSelfTest.h"
 #include "CursorOverlay.h"
 #include <mmsystem.h>
 
@@ -193,6 +194,7 @@ int main(int argc, char** argv) {
     }
 
     bool selfTest = false;
+    bool d3dInteropSelfTest = false;
     bool allowExperimentalRlfn = false;
     std::wstring rlfnSelfTestModel;
     ars1::RlfnExecutionProvider rlfnSelfTestProvider = ars1::RlfnExecutionProvider::Cpu;
@@ -208,6 +210,8 @@ int main(int argc, char** argv) {
         const char* arg = argv[i];
         if (std::strcmp(arg, "--selftest") == 0) {
             selfTest = true;
+        } else if (std::strcmp(arg, "--d3dinterop-selftest") == 0) {
+            d3dInteropSelfTest = true;
         } else if (std::strcmp(arg, "--experimental-rlfn") == 0) {
             allowExperimentalRlfn = true;
         } else if (std::strcmp(arg, "--rlfn-selftest") == 0 && i + 1 < argc) {
@@ -359,6 +363,10 @@ int main(int argc, char** argv) {
     if (selfTest) {
         const bool passed = ars1::ShaderLibrary::RunSelfTest();
         return passed ? 0 : 1;
+    }
+
+    if (d3dInteropSelfTest) {
+        return ars1::RunD3DInteropSelfTest() ? 0 : 1;
     }
 
     if (config.mode == ars1::UpscaleMode::Rlfn && !allowExperimentalRlfn) {
