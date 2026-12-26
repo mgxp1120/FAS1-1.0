@@ -290,7 +290,8 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
 
     ars1::AppConfig config{};
     config.mode = ars1::UpscaleMode::Rlfn;
-    config.enableSharpen = false;
+    config.enableSharpen = true;
+    config.sharpnessStops = 0.25f;
     config.keepAspectRatio = false;
     const ars1::ViewportRect viewport{
         0, 0, static_cast<int>(kOutputWidth), static_cast<int>(kOutputHeight) };
