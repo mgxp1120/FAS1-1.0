@@ -154,6 +154,9 @@ private:
     bool m_rlfnStaleFallbackLogged = false;
     uint32_t m_rlfnConsecutiveFailures = 0;
     uint64_t m_rlfnStaleResultsDropped = 0;
+    // Reduce model input dimensions after stale results to trade detail for
+    // latency on slower GPUs. 1000=full input, 667=two-thirds, 500=half.
+    uint32_t m_rlfnAdaptiveInputScalePermille = 1000;
     bool m_rlfnDisabledForSession = false;
     std::vector<float> m_rlfnInput;
     std::vector<uint8_t> m_rlfnRgba;
