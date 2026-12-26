@@ -164,7 +164,8 @@ void StartEngine() {
         return;
     }
 
-    const wchar_t* modeArg = (mode == 2) ? L"rlfn" : (mode == 1) ? L"performance" : L"quality";
+    const wchar_t* modeArg = (mode == 2) ? L"rlfn" : (mode == 3) ? L"rlfn-x4" :
+        (mode == 1) ? L"performance" : L"quality";
     std::wostringstream sharpnessArg;
     sharpnessArg << std::fixed << std::setprecision(2) << sharpness;
 
@@ -172,7 +173,7 @@ void StartEngine() {
         std::to_wstring(reinterpret_cast<uintptr_t>(g_windows[index].hwnd)) + L" --mode " + modeArg +
         L" --sharpness " + sharpnessArg.str() +
         L" --stop-event " + Quote(g_stopEventName);
-    if (mode == 2) {
+    if (mode == 2 || mode == 3) {
         command += L" --experimental-rlfn";
     }
     if (::SendMessageW(g_aspectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED)
@@ -195,9 +196,10 @@ void StartEngine() {
         return;
     }
 
-    g_requestedRlfn = (mode == 2);
+    g_requestedRlfn = (mode == 2 || mode == 3);
     SetStatus(mode == 2
-        ? L"Inicializando RLFN experimental (DirectML)..."
+        ? L"Inicializando RLFN-S x2 experimental (DirectML)..."
+        : mode == 3 ? L"Inicializando RLFN x4 experimental (DirectML)..."
         : L"Inicializando captura e upscaling...");
     UpdateButtons();
 }
@@ -233,12 +235,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MODE)), nullptr, nullptr);
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Quality (FSR 1)"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Performance (Bilinear)"));
+        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN-S x2) - experimental"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN x4) - experimental"));
         ::SendMessageW(g_modeCombo, CB_SETCURSEL, 0, 0);
         ::SendMessageW(g_modeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         addLabel(270, 126, 210, L"Nitidez RCAS (0 a 2)");
-        addLabel(24, 226, 472, L"RLFN x4: experimental; exige GPU compatível com DirectML.");
+        addLabel(24, 226, 472, L"RLFN x2 preserva mais detalhes em 720p -> 1080p; ambos são experimentais.");
         g_sharpnessEdit = ::CreateWindowW(L"EDIT", L"0.40", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             WS_BORDER | ES_AUTOHSCROLL, 270, 150, 100, 26, hwnd,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SHARPNESS)), nullptr, nullptr);
