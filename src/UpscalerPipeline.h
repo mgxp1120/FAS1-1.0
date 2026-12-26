@@ -83,7 +83,8 @@ private:
         uint32_t srcHeight,
         uint32_t targetWidth,
         uint32_t targetHeight,
-        double& inferenceMs,
+        double& workerMs,
+        bool& outputUpdated,
         std::string& error);
     bool RunRcasPass(
         ID3D11DeviceContext* context,
@@ -150,7 +151,6 @@ private:
     uint32_t m_rlfnConsecutiveFailures = 0;
     bool m_rlfnDisabledForSession = false;
     std::vector<float> m_rlfnInput;
-    std::vector<float> m_rlfnOutput;
     std::vector<uint8_t> m_rlfnRgba;
 
     // GPU timestamp timer (non-blocking 3-frame ring)
