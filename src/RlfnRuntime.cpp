@@ -12,6 +12,7 @@
 
 #ifdef ARS1_HAS_ONNXRUNTIME
 #include <dml_provider_factory.h>
+#include <dxgi1_2.h>
 #endif
 
 namespace ars1 {
@@ -29,6 +30,9 @@ RlfnRuntime::~RlfnRuntime() {
 void RlfnRuntime::Shutdown() {
 #ifdef ARS1_HAS_ONNXRUNTIME
     m_session.reset();
+    m_dmlDevice = nullptr;
+    m_d3d12Queue = nullptr;
+    m_d3d12Device = nullptr;
     m_inputName.clear();
     m_outputName.clear();
 #endif
@@ -49,17 +53,18 @@ const char* RlfnRuntime::GetProviderName() const noexcept {
 bool RlfnRuntime::Initialize(
     const std::wstring& modelPath,
     RlfnExecutionProvider provider,
-    int deviceId) {
+    ID3D11Device* d3d11Device) {
     Shutdown();
 #ifndef ARS1_HAS_ONNXRUNTIME
     (void)modelPath;
     (void)provider;
-    (void)deviceId;
+    (void)d3d11Device;
     LogError("This build does not include ONNX Runtime. Rebuild with ARS1_ENABLE_ONNXRUNTIME=ON.");
     return false;
 #else
-    if (modelPath.empty() || (provider == RlfnExecutionProvider::DirectML && deviceId < 0)) {
-        LogError("Invalid RLFN model path or DirectML adapter index.");
+    if (modelPath.empty() ||
+        (provider == RlfnExecutionProvider::DirectML && !d3d11Device)) {
+        LogError("RLFN requires a model path and, for DirectML, the active D3D11 device.");
         return false;
     }
 
@@ -76,8 +81,47 @@ bool RlfnRuntime::Initialize(
             if (!dmlApi) {
                 throw std::runtime_error("ONNX Runtime did not expose the DirectML provider API.");
             }
-            Ort::ThrowOnError(
-                dmlApi->SessionOptionsAppendExecutionProvider_DML(options, deviceId));
+            // Build the D3D12 device from the exact adapter used by FAS1's
+            // D3D11 renderer. The DML1 provider then shares this device/queue,
+            // which is required for a future zero-copy texture/tensor bridge.
+            winrt::com_ptr<IDXGIDevice> dxgiDevice;
+            HRESULT hr = d3d11Device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()));
+            if (FAILED(hr)) {
+                throw std::runtime_error("Could not query IDXGIDevice from the active D3D11 device.");
+            }
+
+            winrt::com_ptr<IDXGIAdapter> adapter;
+            hr = dxgiDevice->GetAdapter(adapter.put());
+            if (FAILED(hr)) {
+                throw std::runtime_error("Could not obtain the DXGI adapter for the active D3D11 device.");
+            }
+
+            hr = ::D3D12CreateDevice(
+                adapter.get(), D3D_FEATURE_LEVEL_11_0,
+                IID_PPV_ARGS(m_d3d12Device.put()));
+            if (FAILED(hr)) {
+                throw std::runtime_error("Could not create a matching D3D12 device for DirectML.");
+            }
+
+            D3D12_COMMAND_QUEUE_DESC queueDesc{};
+            queueDesc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+            hr = m_d3d12Device->CreateCommandQueue(
+                &queueDesc, IID_PPV_ARGS(m_d3d12Queue.put()));
+            if (FAILED(hr)) {
+                throw std::runtime_error("Could not create the DirectML D3D12 compute queue.");
+            }
+
+            hr = ::DMLCreateDevice1(
+                m_d3d12Device.get(),
+                DML_CREATE_DEVICE_FLAG_NONE,
+                DML_FEATURE_LEVEL_1_0,
+                IID_PPV_ARGS(m_dmlDevice.put()));
+            if (FAILED(hr)) {
+                throw std::runtime_error("Could not create an IDMLDevice on the FAS1 D3D12 adapter.");
+            }
+
+            Ort::ThrowOnError(dmlApi->SessionOptionsAppendExecutionProvider_DML1(
+                options, m_dmlDevice.get(), m_d3d12Queue.get()));
         }
 
         auto session = std::make_unique<Ort::Session>(m_env, modelPath.c_str(), options);
