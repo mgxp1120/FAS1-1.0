@@ -43,9 +43,10 @@ public:
 
     bool IsInitialized() const noexcept;
     const char* GetProviderName() const noexcept;
+    uint32_t GetScale() const noexcept { return m_scale; }
 
     // Input and output are NCHW RGB float32 in the model's 0..255 range.
-    // RLFN is spatial x4; no temporal state is retained between calls.
+    // Spatial scale is read from the ONNX ars1.scale metadata; no temporal state is retained.
     bool Run(
         const float* input,
         uint32_t width,
@@ -89,6 +90,7 @@ private:
     const void* m_dmlApi = nullptr;
 #endif
     RlfnExecutionProvider m_provider = RlfnExecutionProvider::Cpu;
+    uint32_t m_scale = 4;
 };
 
 
