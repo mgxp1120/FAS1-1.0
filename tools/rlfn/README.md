@@ -48,7 +48,17 @@ The graph accepts NCHW RGB float32 tensors in the 0..255 range and produces
 a 4x spatial output. Dynamic height/width axes are enabled. The 0..255 range
 matches the official RLFN NTIRE test code.
 
-## 4. Validate the exported ONNX model\n\nRun the contract validator before image tests:\n\n~~~powershell\npython tools/rlfn/validate_model.py --model assets\\models\\rlfn_ntire_x4.onnx --provider CPUExecutionProvider\n~~~\n\nIt checks the ONNX graph, one-input/one-output NCHW float32 RGB contract, and exact 4x output dimensions on multiple small synthetic sizes. Use `--provider DmlExecutionProvider` only when DirectML is listed by ONNX Runtime. These small tests validate graph compatibility, not full-frame performance or game integration.\n\n## 5. Test a game screenshot
+## 4. Validate the exported ONNX model
+
+Run the contract validator before image tests:
+
+~~~powershell
+python tools/rlfn/validate_model.py --model assets\\models\\rlfn_ntire_x4.onnx --provider CPUExecutionProvider
+~~~
+
+It checks the ONNX graph, one-input/one-output NCHW float32 RGB contract, and exact 4x output dimensions on multiple small synthetic sizes. Use `--provider DmlExecutionProvider` only when DirectML is listed by ONNX Runtime. These small tests validate graph compatibility, not full-frame performance or game integration.
+
+## 5. Test a game screenshot
 
 ~~~powershell
 python tools/rlfn/infer_image.py --model assets\models\rlfn_ntire_x4.onnx --input C:\captures\subnautica_960x540.png --output rlfn_result.png
