@@ -194,10 +194,6 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         ars1::LogError("RLFN pipeline smoke test could not initialize shaders.");
         return false;
     }
-    if (!pipeline.InitializeRlfn(modelPath, ars1::RlfnExecutionProvider::DirectML)) {
-        ars1::LogError("RLFN pipeline smoke test could not initialize DirectML.");
-        return false;
-    }
 
     D3D11_TEXTURE2D_DESC sourceDesc{};
     sourceDesc.Width = kSourceWidth;
@@ -221,6 +217,43 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
             sourcePixels[offset + 2u] = static_cast<uint8_t>(80u + ((x + y) % 24u) * 5u);
             sourcePixels[offset + 3u] = 255u;
         }
+    }
+
+    // Build the exact RGB tensor represented by the BGRA source texture.
+    // The source and model-input dimensions match for this 1080p test, so the
+    // D3D11 bilinear prepass samples texel centers without changing the image.
+    const std::size_t inputPlane =
+        static_cast<std::size_t>(kSourceWidth) * kSourceHeight;
+    std::vector<float> cpuInput(inputPlane * 3u);
+    for (uint32_t y = 0; y < kSourceHeight; ++y) {
+        for (uint32_t x = 0; x < kSourceWidth; ++x) {
+            const std::size_t pixel =
+                static_cast<std::size_t>(y) * kSourceWidth + x;
+            const std::size_t offset = pixel * 4u;
+            cpuInput[pixel] = static_cast<float>(sourcePixels[offset + 2u]);
+            cpuInput[inputPlane + pixel] = static_cast<float>(sourcePixels[offset + 1u]);
+            cpuInput[inputPlane * 2u + pixel] = static_cast<float>(sourcePixels[offset + 0u]);
+        }
+    }
+
+    ars1::RlfnRuntime cpuReference;
+    if (!cpuReference.Initialize(modelPath, ars1::RlfnExecutionProvider::Cpu)) {
+        ars1::LogError("RLFN pipeline smoke test could not initialize the CPU reference session.");
+        return false;
+    }
+    std::vector<float> expectedCpuOutput;
+    std::string cpuError;
+    if (!cpuReference.Run(
+            cpuInput.data(), kSourceWidth, kSourceHeight,
+            expectedCpuOutput, cpuError)) {
+        ars1::LogError("RLFN pipeline CPU reference inference failed: " + cpuError);
+        return false;
+    }
+    cpuReference.Shutdown();
+
+    if (!pipeline.InitializeRlfn(modelPath, ars1::RlfnExecutionProvider::DirectML)) {
+        ars1::LogError("RLFN pipeline smoke test could not initialize DirectML.");
+        return false;
     }
 
     D3D11_SUBRESOURCE_DATA sourceData{};
@@ -290,36 +323,46 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
 
     ars1::AppConfig config{};
     config.mode = ars1::UpscaleMode::Rlfn;
-    config.enableSharpen = true;
+    config.enableSharpen = false; // Compare raw DML output against the CPU reference first.
     config.sharpnessStops = 0.25f;
     config.keepAspectRatio = false;
     const ars1::ViewportRect viewport{
         0, 0, static_cast<int>(kOutputWidth), static_cast<int>(kOutputHeight) };
 
     bool rendered = false;
+    bool fallbackPresented = false;
     ars1::FrameTimings timings{};
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::minutes(3);
     while (std::chrono::steady_clock::now() < deadline) {
         timings = {};
-        if (pipeline.RenderFrame(
-                d3d.GetContext(),
-                sourceSrv.get(),
-                kSourceWidth,
-                kSourceHeight,
-                outputRtv.get(),
-                kOutputWidth,
-                kOutputHeight,
-                viewport,
-                config,
-                timings) &&
-            timings.aiMs > 0.0) {
+        const bool framePresented = pipeline.RenderFrame(
+            d3d.GetContext(),
+            sourceSrv.get(),
+            kSourceWidth,
+            kSourceHeight,
+            outputRtv.get(),
+            kOutputWidth,
+            kOutputHeight,
+            viewport,
+            config,
+            timings);
+        if (!framePresented) {
+            ars1::LogError("RLFN pipeline did not present its FSR fallback while warming up.");
+            return false;
+        }
+        if (timings.aiMs > 0.0) {
             rendered = true;
             break;
         }
+        fallbackPresented = true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
+    if (!fallbackPresented) {
+        ars1::LogError("RLFN pipeline did not present the temporary FSR fallback before the first AI frame.");
+        return false;
+    }
     if (!rendered) {
         ars1::LogError("RLFN end-to-end pipeline smoke test timed out before presenting an AI frame.");
         return false;
@@ -374,32 +417,110 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
     }
 
     const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
+    const std::size_t outputPlane =
+        static_cast<std::size_t>(kOutputWidth) * kOutputHeight;
+    double totalAbsError = 0.0;
+    unsigned maxAbsError = 0;
+    for (uint32_t y = 0; y < kOutputHeight; ++y) {
+        const auto* row = pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
+        for (uint32_t x = 0; x < kOutputWidth; ++x) {
+            const std::size_t pixel = static_cast<std::size_t>(y) * kOutputWidth + x;
+            const std::size_t actualOffset = static_cast<std::size_t>(x) * 4u;
+            const auto expectedByte = [&](std::size_t channelOffset) -> unsigned {
+                const float value = expectedCpuOutput[channelOffset + pixel];
+                return static_cast<unsigned>(std::lround(
+                    std::clamp(value, 0.0f, 255.0f)));
+            };
+            const unsigned expectedR = expectedByte(0);
+            const unsigned expectedG = expectedByte(outputPlane);
+            const unsigned expectedB = expectedByte(outputPlane * 2u);
+            const unsigned actualR = row[actualOffset + 0u];
+            const unsigned actualG = row[actualOffset + 1u];
+            const unsigned actualB = row[actualOffset + 2u];
+            if (row[actualOffset + 3u] != 255u) {
+                d3d.GetContext()->Unmap(stagingTexture.get(), 0);
+                ars1::LogError("RLFN pipeline parity failed: non-opaque output alpha.");
+                return false;
+            }
+            const unsigned errors[3] = {
+                static_cast<unsigned>(std::abs(
+                    static_cast<int>(actualR) - static_cast<int>(expectedR))),
+                static_cast<unsigned>(std::abs(
+                    static_cast<int>(actualG) - static_cast<int>(expectedG))),
+                static_cast<unsigned>(std::abs(
+                    static_cast<int>(actualB) - static_cast<int>(expectedB)))
+            };
+            for (const unsigned error : errors) {
+                maxAbsError = std::max(maxAbsError, error);
+                totalAbsError += error;
+            }
+        }
+    }
+    d3d.GetContext()->Unmap(stagingTexture.get(), 0);
+
+    const double meanAbsError =
+        totalAbsError / static_cast<double>(outputPlane * 3u);
+    char parityReport[192]{};
+    std::snprintf(
+        parityReport, sizeof(parityReport),
+        "RLFN full-frame DML-vs-CPU parity: max pixel error %u, mean %.6f.",
+        maxAbsError, meanAbsError);
+    if (maxAbsError > 2u || meanAbsError > 0.05) {
+        ars1::LogError(parityReport);
+        return false;
+    }
+    ars1::LogInfo(parityReport);
+
+    // Exercise the default RCAS path using the latest valid AI output.
+    config.enableSharpen = true;
+    ars1::FrameTimings sharpenTimings{};
+    if (!pipeline.RenderFrame(
+            d3d.GetContext(),
+            sourceSrv.get(),
+            kSourceWidth,
+            kSourceHeight,
+            outputRtv.get(),
+            kOutputWidth,
+            kOutputHeight,
+            viewport,
+            config,
+            sharpenTimings)) {
+        ars1::LogError("RLFN pipeline failed to present the cached output with RCAS enabled.");
+        return false;
+    }
+
+    d3d.GetContext()->OMSetRenderTargets(0, nullptr, nullptr);
+    d3d.GetContext()->Flush();
+    d3d.GetContext()->CopyResource(stagingTexture.get(), outputTexture.get());
+    hr = d3d.GetContext()->Map(
+        stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr) || !mapped.pData) {
+        ars1::LogError("RLFN RCAS smoke test could not read the sharpened output: " +
+                       ars1::FormatHResult(hr));
+        return false;
+    }
+    const auto* sharpenedPixels = static_cast<const uint8_t*>(mapped.pData);
     const std::size_t centerOffset =
         static_cast<std::size_t>(kOutputHeight / 2u) * mapped.RowPitch +
         static_cast<std::size_t>(kOutputWidth / 2u) * 4u;
-    const uint8_t centerR = pixels[centerOffset + 0u];
-    const uint8_t centerG = pixels[centerOffset + 1u];
-    const uint8_t centerB = pixels[centerOffset + 2u];
-    const uint8_t centerA = pixels[centerOffset + 3u];
+    const uint8_t centerR = sharpenedPixels[centerOffset + 0u];
+    const uint8_t centerG = sharpenedPixels[centerOffset + 1u];
+    const uint8_t centerB = sharpenedPixels[centerOffset + 2u];
+    const uint8_t centerA = sharpenedPixels[centerOffset + 3u];
     d3d.GetContext()->Unmap(stagingTexture.get(), 0);
 
     if (centerA != 255u ||
         static_cast<unsigned>(centerR) +
         static_cast<unsigned>(centerG) +
         static_cast<unsigned>(centerB) < 12u) {
-        ars1::LogError(
-            "RLFN end-to-end pipeline produced an invalid center pixel (RGBA=" +
-            std::to_string(centerR) + "," +
-            std::to_string(centerG) + "," +
-            std::to_string(centerB) + "," +
-            std::to_string(centerA) + ").");
+        ars1::LogError("RLFN RCAS smoke test produced an invalid sharpened frame.");
         return false;
     }
 
-    char report[160]{};
+    char report[192]{};
     std::snprintf(
         report, sizeof(report),
-        "RLFN end-to-end pipeline PASS (%ux%u -> %ux%u, AI %.2f ms, center RGBA=%u,%u,%u,%u).",
+        "RLFN end-to-end pipeline PASS (%ux%u -> %ux%u, AI %.2f ms, RCAS center RGBA=%u,%u,%u,%u).",
         kSourceWidth, kSourceHeight, kOutputWidth, kOutputHeight, completedInferenceMs,
         centerR, centerG, centerB, centerA);
     ars1::LogInfo(report);
