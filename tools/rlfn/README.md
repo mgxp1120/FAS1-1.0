@@ -82,3 +82,10 @@ post-processing and presentation, so it is not the game's final FPS.
 - The C++ backend, interactive settings UI, performance telemetry and
   fallback behavior are subsequent stages. See
   docs/RLFN_RUNTIME_ARCHITECTURE.md for the integration design.
+
+
+## Current FAS1 integration status
+
+The launcher now exposes **AI Super Resolution (RLFN x4) - em integração** as a visible mode, but deliberately blocks startup for that selection. The command-line engine also accepts `--mode rlfn` only to return a clear "not runtime-enabled" diagnostic. It will never silently substitute FSR or bilinear for an AI request.
+
+This is an honest UI/configuration milestone, not a working game upscaler yet. The remaining blockers are the verified pretrained checkpoint, ONNX export/parity validation, and a resident C++ inference backend with a viable GPU resource-sharing path. FSR Quality and Bilinear Performance remain available.
