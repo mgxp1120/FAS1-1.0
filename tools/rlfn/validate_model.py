@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the exported RLFN x4 ONNX contract on small synthetic inputs."""
+"""Validate exported RLFN x2/x4 ONNX contracts on small synthetic inputs."""
 from __future__ import annotations
 
 import argparse
@@ -24,7 +24,7 @@ def check_rank4(info) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate RLFN x4 ONNX model metadata and runtime outputs")
+    parser = argparse.ArgumentParser(description="Validate RLFN x2/x4 ONNX metadata and runtime outputs")
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--provider", choices=("CPUExecutionProvider", "DmlExecutionProvider"),
                         default="CPUExecutionProvider")
@@ -59,7 +59,15 @@ def main() -> int:
     if isinstance(out.shape[1], int) and out.shape[1] != 3:
         raise RuntimeError("Output must use NCHW RGB with three channels.")
 
-    print(f"ONNX checker: PASS | provider: {session.get_providers()}")
+    metadata = session.get_modelmeta().custom_metadata_map
+    try:
+        scale = int(metadata["ars1.scale"])
+    except (KeyError, ValueError) as exc:
+        raise RuntimeError("ONNX model must declare integer ars1.scale metadata.") from exc
+    if scale not in (2, 4):
+        raise RuntimeError(f"Unsupported RLFN spatial scale: {scale}.")
+
+    print(f"ONNX checker: PASS | scale: x{scale} | provider: {session.get_providers()}")
     print(f"Input: {inp.name} {inp.shape} {inp.type}")
     print(f"Output: {out.name} {out.shape} {out.type}")
 
@@ -75,7 +83,7 @@ def main() -> int:
 
         sample = rng.uniform(0.0, 255.0, (1, 3, height, width)).astype(np.float32)
         result = session.run([out.name], {inp.name: sample})[0]
-        expected = (1, 3, height * 4, width * 4)
+        expected = (1, 3, height * scale, width * scale)
         if result.shape != expected:
             raise RuntimeError(f"{value}: got output {result.shape}, expected {expected}")
         if result.dtype != np.float32:
@@ -84,7 +92,7 @@ def main() -> int:
             raise RuntimeError(f"{value}: output contains NaN or infinity")
         print(f"{value} -> {result.shape[3]}x{result.shape[2]}: PASS")
 
-    print("RLFN x4 model contract: PASS (small synthetic tests only; not a game-performance test).")
+    print(f"RLFN x{scale} model contract: PASS (small synthetic tests only; not a game-performance test).")
     return 0
 
 
