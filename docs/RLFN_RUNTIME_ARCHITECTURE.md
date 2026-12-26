@@ -121,6 +121,14 @@ launcher refuses to start this path. It must not be treated as a playable or
 performance-validated upscaler. The worker keeps at most one inference in flight
 and drops captures rather than accumulating a latency queue.
 
+The native DirectML runtime now obtains the DXGI adapter from FAS1's active
+D3D11 device, creates a matching D3D12 device and compute queue, creates the
+`IDMLDevice` from that D3D12 device, and initializes ONNX Runtime with the DML1
+API. This satisfies the same-parent-device requirement and prepares the
+interoperability path. The current frame bridge still passes CPU tensors to and
+from ONNX Runtime; it does not yet wrap D3D12 tensor resources with
+`CreateGPUAllocationFromD3DResource` or share the final output texture.
+
 ## Acceptance gates before exposing RLFN in the launcher
 
 1. Export the official checkpoint and pass ONNX graph validation. (Done in CI.)
