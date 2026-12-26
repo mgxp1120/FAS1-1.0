@@ -287,12 +287,26 @@ bool RunRlfnFreshnessSelfTest() {
         !ars1::UpscalerPipeline::IsSourceFrameFresh({}, now, limit);
     const bool futureTimestampRejected =
         !ars1::UpscalerPipeline::IsSourceFrameFresh(now + std::chrono::milliseconds(1), now, limit);
+
+    const auto x2Full = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 1000);
+    const auto x2TwoThirds = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 667);
+    const auto x2Half = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 500);
+    const auto x4TwoThirds = ars1::ComputeRlfnInputDimensions(1920, 1080, 4, 667);
+    const auto invalidScale = ars1::ComputeRlfnInputDimensions(1920, 1080, 0, 667);
+    const bool adaptiveSizesCorrect =
+        x2Full.width == 960u && x2Full.height == 540u &&
+        x2TwoThirds.width == 640u && x2TwoThirds.height == 360u &&
+        x2Half.width == 480u && x2Half.height == 270u &&
+        x4TwoThirds.width == 320u && x4TwoThirds.height == 180u &&
+        invalidScale.width == 0u && invalidScale.height == 0u;
+
     if (!freshFrameAccepted || !expiredFrameRejected ||
-        !missingTimestampRejected || !futureTimestampRejected) {
-        ars1::LogError("RLFN source-frame freshness selftest failed.");
+        !missingTimestampRejected || !futureTimestampRejected ||
+        !adaptiveSizesCorrect) {
+        ars1::LogError("RLFN source-frame freshness/adaptive-sizing selftest failed.");
         return false;
     }
-    ars1::LogInfo("RLFN source-frame freshness selftest PASS.");
+    ars1::LogInfo("RLFN source-frame freshness and adaptive-sizing selftests: PASS.");
     return true;
 }
 
