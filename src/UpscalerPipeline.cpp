@@ -459,7 +459,6 @@ bool UpscalerPipeline::RunRlfnInference(
             // for every output channel in a full-HD frame.
             const float clamped = std::clamp(value, 0.0f, 255.0f);
             out = static_cast<uint8_t>(clamped + 0.5f);
-                std::lround(std::clamp(value, 0.0f, 255.0f)));
             return true;
         };
 
