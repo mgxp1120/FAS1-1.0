@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -107,11 +108,21 @@ public:
     void Stop();
 
     bool CanAcceptInput() const;
-    bool Submit(const std::vector<float>& input, uint32_t width, uint32_t height);
+    bool Submit(
+        const std::vector<float>& input,
+        uint32_t width,
+        uint32_t height,
+        std::chrono::steady_clock::time_point capturedAt = std::chrono::steady_clock::now());
     // Transfers ownership of a prepared frame to avoid another full tensor copy.
-    bool Submit(std::vector<float>&& input, uint32_t width, uint32_t height);
+    bool Submit(
+        std::vector<float>&& input,
+        uint32_t width,
+        uint32_t height,
+        std::chrono::steady_clock::time_point capturedAt = std::chrono::steady_clock::now());
 
     // Returns true only when a new inference result (or error) is ready.
+    // The original capture timestamp is returned so stale inference results
+    // cannot be mistaken for live frames after a long model execution.
     // Optionally returns the consumed input allocation for reuse by the caller.
     bool TryTakeCompleted(
         std::vector<uint8_t>& outputRgba,
@@ -119,6 +130,7 @@ public:
         uint32_t& inputHeight,
         std::string& error,
         double& workerMs,
+        std::chrono::steady_clock::time_point& capturedAt,
         std::vector<float>* recycledInputBuffer = nullptr);
 
 private:
@@ -134,6 +146,8 @@ private:
     bool m_hasOutput = false;
     uint32_t m_inputWidth = 0;
     uint32_t m_inputHeight = 0;
+    std::chrono::steady_clock::time_point m_inputCapturedAt{};
+    std::chrono::steady_clock::time_point m_completedCapturedAt{};
     std::vector<float> m_input;
     // ONNX produces NCHW float32. The worker converts it to interleaved RGBA8
     // before publishing so the render thread never performs a full-frame CPU loop.
