@@ -12,7 +12,7 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 
-def build_synthetic_model(path: Path, scale: int) -> None:
+def build_synthetic_model(path: Path, scale: int, *, valid_ranges: bool = True) -> None:
     graph_input = helper.make_tensor_value_info(
         "input", TensorProto.FLOAT, [1, 3, "height", "width"]
     )
@@ -39,7 +39,20 @@ def build_synthetic_model(path: Path, scale: int) -> None:
         graph, opset_imports=[helper.make_opsetid("", 17)],
         producer_name="FAS1 RLFN validator test",
     )
-    helper.set_model_props(model, {"ars1.scale": str(scale)})
+    metadata = {"ars1.scale": str(scale)}
+    if valid_ranges:
+        metadata.update({
+            "ars1.input_range": "0..255",
+            "ars1.network_input_range": "0..1",
+            "ars1.output_range": "0..255",
+        })
+    else:
+        metadata.update({
+            "ars1.input_range": "0..255",
+            "ars1.network_input_range": "0..255",
+            "ars1.output_range": "0..255",
+        })
+    helper.set_model_props(model, metadata)
     model.ir_version = 9
     onnx.checker.check_model(model)
     onnx.save(model, str(path))
@@ -57,7 +70,24 @@ def main() -> int:
                 "--sizes", "16x16", "24x32", "48x64",
             ]
             subprocess.run(command, check=True)
-    print("Synthetic ONNX x2/x4 validator tests: PASS")
+
+        bad_model_path = Path(temp) / "synthetic_bad_range.onnx"
+        build_synthetic_model(bad_model_path, 2, valid_ranges=False)
+        bad_command = [
+            sys.executable, str(validator), "--model", str(bad_model_path),
+            "--provider", "CPUExecutionProvider", "--sizes", "16x16",
+        ]
+        bad_result = subprocess.run(
+            bad_command, capture_output=True, text=True, check=False
+        )
+        if bad_result.returncode == 0:
+            raise AssertionError("Validator accepted a model with the wrong network input range.")
+        if "ars1.network_input_range" not in (bad_result.stderr + bad_result.stdout):
+            raise AssertionError(
+                "Validator rejected the bad range for an unexpected reason: "
+                + bad_result.stderr + bad_result.stdout
+            )
+    print("Synthetic ONNX x2/x4 and preprocessing-contract tests: PASS")
     return 0
 
 
