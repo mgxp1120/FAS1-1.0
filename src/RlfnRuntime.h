@@ -45,8 +45,9 @@ public:
     const char* GetProviderName() const noexcept;
     uint32_t GetScale() const noexcept { return m_scale; }
 
-    // Input and output are NCHW RGB float32 in the model's 0..255 range.
-    // Spatial scale is read from the ONNX ars1.scale metadata; no temporal state is retained.
+    // Host tensors are NCHW RGB float32 in the ONNX adapter's 0..255 contract.
+    // The exported graph normalizes to the official network's 0..1 range and
+    // rescales output to 0..255. Spatial scale and ranges come from ONNX metadata.
     bool Run(
         const float* input,
         uint32_t width,
