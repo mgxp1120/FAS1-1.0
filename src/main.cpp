@@ -924,13 +924,23 @@ int main(int argc, char** argv) {
     }
     if (config.mode == ars1::UpscaleMode::Rlfn) {
         const std::wstring modelPath = GetRlfnModelPath();
-        if (modelPath.empty() || ::GetFileAttributesW(modelPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        bool rlfnReady = !modelPath.empty() &&
+            ::GetFileAttributesW(modelPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (!rlfnReady) {
             ars1::LogError("RLFN model not found. Expected models\\rlfn_ntire_x4.onnx beside ARS1.exe.");
-            return 1;
+        } else {
+            rlfnReady = pipeline.InitializeRlfn(
+                modelPath, ars1::RlfnExecutionProvider::DirectML);
+            if (!rlfnReady) {
+                ars1::LogError("Could not initialize the RLFN DirectML backend on the default GPU.");
+            }
         }
-        if (!pipeline.InitializeRlfn(modelPath, ars1::RlfnExecutionProvider::DirectML)) {
-            ars1::LogError("Could not initialize the RLFN DirectML backend on the default GPU.");
-            return 1;
+
+        // Missing model, unsupported adapter, or DirectML initialization
+        // failure must not leave the selected game without an image.
+        if (!rlfnReady) {
+            config.mode = ars1::UpscaleMode::Quality;
+            ars1::LogInfo("RLFN unavailable; continuing with the FSR1 quality path.");
         }
     }
 
