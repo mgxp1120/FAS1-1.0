@@ -126,13 +126,16 @@ The C++ engine now links the pinned ONNX Runtime DirectML package, loads the
 RLFN model once, and exposes a native inference smoke test. The diagnostic frame
 path uses a D3D11 bilinear pass to reduce the captured frame to roughly one
 quarter of the target viewport, reads that smaller texture into a staging
-texture, converts RGBA to NCHW RGB, runs the resident ONNX session, uploads the
-x4 output to a D3D11 texture, then uses the existing GPU bilinear pass to fit
-the exact presentation viewport.
+texture, and converts RGBA to NCHW RGB. A bounded single-flight worker runs the
+resident ONNX session off the render thread; when a result is ready, the render
+thread uploads the x4 output to a D3D11 texture and uses the existing GPU
+bilinear pass only if the output dimensions need a final fit. New captures are
+dropped while inference is busy instead of accumulating stale frames.
 
 This is an explicit correctness bridge, not the intended real-time architecture:
-it performs synchronous CPU readback and upload and currently limits full-frame
-input to 1 megapixel. It may be too slow for game use. The launcher therefore
+it still performs synchronous CPU readback and CPU-to-D3D11 upload, and currently
+limits model input to 1 megapixel. Inference itself runs on a bounded worker, but
+output cadence is still limited by model throughput. It may be too slow for game use. The launcher therefore
 keeps RLFN marked **em integração** and refuses to start it; the engine also
 requires an explicit diagnostic-only command-line flag before the game path can
 run. Do not ask users to benchmark it as a playable upscaler yet.
