@@ -131,6 +131,7 @@ private:
         winrt::com_ptr<ID3D11Query> completionQuery;
         bool pending = false;
         uint64_t sequence = 0;
+        std::chrono::steady_clock::time_point capturedAt{};
     };
 
     // RLFN uses a small asynchronous readback ring. Event queries prevent the
@@ -152,6 +153,7 @@ private:
     std::chrono::steady_clock::time_point m_rlfnOutputTimestamp{};
     bool m_rlfnStaleFallbackLogged = false;
     uint32_t m_rlfnConsecutiveFailures = 0;
+    uint64_t m_rlfnStaleResultsDropped = 0;
     bool m_rlfnDisabledForSession = false;
     std::vector<float> m_rlfnInput;
     std::vector<uint8_t> m_rlfnRgba;
