@@ -811,6 +811,8 @@ bool RlfnWorker::Submit(
     m_input = std::move(input);
     m_inputWidth = width;
     m_inputHeight = height;
+    m_inputCapturedAt = capturedAt.time_since_epoch().count() != 0
+        ? capturedAt : std::chrono::steady_clock::now();
     m_hasInput = true;
     m_busy = true;
     m_cv.notify_one();
