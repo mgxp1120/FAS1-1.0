@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <new>
 #include <system_error>
 #include <limits>
@@ -718,6 +719,8 @@ bool RlfnWorker::Start(RlfnRuntime* runtime) {
     m_hasInput = false;
     m_busy = false;
     m_hasOutput = false;
+    m_completedOutput.clear();
+    m_completedRgba.clear();
     m_completedError.clear();
     m_completedMs = 0.0;
     try {
@@ -746,6 +749,7 @@ void RlfnWorker::Stop() {
     m_hasOutput = false;
     m_input.clear();
     m_completedOutput.clear();
+    m_completedRgba.clear();
     m_completedError.clear();
     m_inputWidth = 0;
     m_inputHeight = 0;
@@ -784,20 +788,20 @@ bool RlfnWorker::Submit(
 }
 
 bool RlfnWorker::TryTakeCompleted(
-    std::vector<float>& output,
+    std::vector<uint8_t>& outputRgba,
     uint32_t& inputWidth,
     uint32_t& inputHeight,
     std::string& error,
-    double& inferenceMs) {
+    double& workerMs) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_hasOutput) {
         return false;
     }
-    output.swap(m_completedOutput);
+    outputRgba.swap(m_completedRgba);
     inputWidth = m_inputWidth;
     inputHeight = m_inputHeight;
     error = std::move(m_completedError);
-    inferenceMs = m_completedMs;
+    workerMs = m_completedMs;
     m_completedError.clear();
     m_completedMs = 0.0;
     m_hasOutput = false;
@@ -820,15 +824,66 @@ void RlfnWorker::ThreadMain() {
 
         const auto start = std::chrono::steady_clock::now();
         std::string error;
-        const bool ok = runtime && runtime->Run(
+        bool ok = runtime && runtime->Run(
             inputData, width, height, m_completedOutput, error);
+
+        // Move the full NCHW-to-RGBA conversion off the render thread. The
+        // renderer now only swaps this completed buffer and uploads it.
+        if (ok) {
+            const uint32_t scale = runtime->GetScale();
+            const uint64_t outputWidth = static_cast<uint64_t>(width) * scale;
+            const uint64_t outputHeight = static_cast<uint64_t>(height) * scale;
+            const uint64_t outputPixels = outputWidth * outputHeight;
+            const uint64_t expectedFloatCount = outputPixels * 3ull;
+            const uint64_t expectedRgbaBytes = outputPixels * 4ull;
+
+            if (scale == 0u ||
+                expectedFloatCount != m_completedOutput.size() ||
+                expectedRgbaBytes > m_completedRgba.max_size()) {
+                error = "RLFN worker output dimensions or tensor size are invalid.";
+                ok = false;
+            } else {
+                try {
+                    m_completedRgba.resize(static_cast<std::size_t>(expectedRgbaBytes));
+                } catch (const std::bad_alloc&) {
+                    error = "Not enough memory to convert the RLFN output frame to RGBA8.";
+                    ok = false;
+                }
+
+                if (ok) {
+                    const std::size_t planeSize = static_cast<std::size_t>(outputPixels);
+                    for (std::size_t i = 0; i < planeSize; ++i) {
+                        const float r = m_completedOutput[i];
+                        const float g = m_completedOutput[planeSize + i];
+                        const float b = m_completedOutput[planeSize * 2u + i];
+                        if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+                            error = "RLFN produced NaN or infinite pixel values; frame rejected.";
+                            ok = false;
+                            break;
+                        }
+                        const std::size_t dst = i * 4u;
+                        m_completedRgba[dst] = static_cast<uint8_t>(
+                            std::clamp(r, 0.0f, 255.0f) + 0.5f);
+                        m_completedRgba[dst + 1u] = static_cast<uint8_t>(
+                            std::clamp(g, 0.0f, 255.0f) + 0.5f);
+                        m_completedRgba[dst + 2u] = static_cast<uint8_t>(
+                            std::clamp(b, 0.0f, 255.0f) + 0.5f);
+                        m_completedRgba[dst + 3u] = 255u;
+                    }
+                }
+            }
+        }
+
+        if (!ok) {
+            m_completedRgba.clear();
+            if (error.empty()) {
+                error = "RLFN worker failed without a runtime diagnostic.";
+            }
+        }
         const double elapsedMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
 
         lock.lock();
-        if (!ok && error.empty()) {
-            error = "RLFN worker failed without a runtime diagnostic.";
-        }
         m_completedError = std::move(error);
         m_completedMs = elapsedMs;
         m_hasInput = false;
