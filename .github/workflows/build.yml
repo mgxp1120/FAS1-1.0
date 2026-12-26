@@ -68,8 +68,7 @@ jobs:
       - name: Run native RLFN ONNX Runtime CPU smoke test
         run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider cpu
 
-      - name: Optional DirectML provider smoke test
-        continue-on-error: true
+      - name: DirectML provider and external D3D12 tensor-buffer smoke test
         run: .\build\Release\ARS1.exe --rlfn-selftest .\build\Release\models\rlfn_ntire_x4.onnx --rlfn-provider dml
 
       - name: Upload FAS1 runtime bundle
