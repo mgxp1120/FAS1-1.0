@@ -195,10 +195,21 @@ bool CheckRlfnRgbaParity(
     double totalAbsError = 0.0;
     unsigned maxAbsError = 0;
     for (std::size_t i = 0; i < planeSize; ++i) {
+        const float sourceChannels[3] = {
+            referenceNchw[i],
+            referenceNchw[planeSize + i],
+            referenceNchw[planeSize * 2u + i]
+        };
+        if (!std::isfinite(sourceChannels[0]) ||
+            !std::isfinite(sourceChannels[1]) ||
+            !std::isfinite(sourceChannels[2])) {
+            ars1::LogError(std::string(stage) + " RGBA parity failed: reference contains non-finite values.");
+            return false;
+        }
         const uint8_t expected[3] = {
-            static_cast<uint8_t>(std::clamp(referenceNchw[i], 0.0f, 255.0f) + 0.5f),
-            static_cast<uint8_t>(std::clamp(referenceNchw[planeSize + i], 0.0f, 255.0f) + 0.5f),
-            static_cast<uint8_t>(std::clamp(referenceNchw[planeSize * 2u + i], 0.0f, 255.0f) + 0.5f)
+            static_cast<uint8_t>(std::clamp(sourceChannels[0], 0.0f, 255.0f) + 0.5f),
+            static_cast<uint8_t>(std::clamp(sourceChannels[1], 0.0f, 255.0f) + 0.5f),
+            static_cast<uint8_t>(std::clamp(sourceChannels[2], 0.0f, 255.0f) + 0.5f)
         };
         const std::size_t offset = i * 4u;
         if (actualRgba[offset + 3u] != 255u) {
@@ -954,10 +965,12 @@ int main(int argc, char** argv) {
             const uint32_t outputHeight = testHeight * runtime.GetScale();
             const std::size_t expectedRgbaBytes =
                 static_cast<std::size_t>(outputWidth) * outputHeight * 4u;
+            bool alphaValid = outputRgba.size() == expectedRgbaBytes;
+            for (std::size_t i = 3u; alphaValid && i < outputRgba.size(); i += 4u) {
+                alphaValid = outputRgba[i] == 255u;
+            }
             if (completedWidth != testWidth || completedHeight != testHeight ||
-                outputRgba.size() != expectedRgbaBytes ||
-                !std::all_of(outputRgba.begin(), outputRgba.end(),
-                    [](uint8_t) { return true; })) {
+                outputRgba.size() != expectedRgbaBytes || !alphaValid) {
                 ars1::LogError("RLFN worker returned an invalid RGBA8 model-scale output.");
                 worker.Stop();
                 return 1;
