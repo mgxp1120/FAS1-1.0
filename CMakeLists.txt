@@ -6,28 +6,6 @@ project(ARS1
     LANGUAGES CXX
 )
 
-option(ARS1_ENABLE_ONNXRUNTIME "Build the native RLFN ONNX Runtime backend" OFF)
-set(ORT_ROOT "" CACHE PATH "Root of the extracted Microsoft.ML.OnnxRuntime.DirectML NuGet package")
-
-if(ARS1_ENABLE_ONNXRUNTIME)
-    if(NOT WIN32 OR NOT ORT_ROOT)
-        message(FATAL_ERROR "ARS1_ENABLE_ONNXRUNTIME requires Windows and -DORT_ROOT=<DirectML NuGet package directory>.")
-    endif()
-    find_path(ARS1_ORT_INCLUDE_DIR onnxruntime_cxx_api.h
-        PATHS "${ORT_ROOT}/build/native/include" NO_DEFAULT_PATH)
-    find_library(ARS1_ORT_LIBRARY onnxruntime
-        PATHS "${ORT_ROOT}/build/native/lib/netstandard2.0" "${ORT_ROOT}/build/native/lib/win-x64" NO_DEFAULT_PATH)
-    set(ARS1_ORT_RUNTIME_DIR "${ORT_ROOT}/runtimes/win-x64/native")
-    if(NOT ARS1_ORT_INCLUDE_DIR OR NOT ARS1_ORT_LIBRARY OR
-       NOT EXISTS "${ARS1_ORT_RUNTIME_DIR}/onnxruntime.dll")
-        message(FATAL_ERROR "Could not locate ONNX Runtime headers, import library, or win-x64 runtime DLLs under ORT_ROOT=${ORT_ROOT}.")
-    endif()
-    file(GLOB ARS1_ORT_RUNTIME_DLLS "${ARS1_ORT_RUNTIME_DIR}/*.dll")
-    if(NOT ARS1_ORT_RUNTIME_DLLS)
-        message(FATAL_ERROR "No ONNX Runtime runtime DLLs found in ${ARS1_ORT_RUNTIME_DIR}.")
-    endif()
-endif()
-
 if(NOT WIN32)
     message(FATAL_ERROR "ARS1 requires Windows 10/11 (DirectX 11 + Windows.Graphics.Capture).")
 endif()
@@ -122,7 +100,6 @@ set(ARS1_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderLibrary.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.cpp"
 )
 
 set(ARS1_HEADERS
@@ -134,7 +111,6 @@ set(ARS1_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderLibrary.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.h"
 )
 
 add_executable(ARS1
