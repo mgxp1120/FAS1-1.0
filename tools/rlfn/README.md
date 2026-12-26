@@ -142,8 +142,9 @@ The current frame path is:
 5. Convert the x4 output tensor to RGBA, upload it to a D3D11 texture, apply
    the optional RCAS pass, and present it.
 6. Keep the most recent valid AI output visible while the next inference runs.
-   Before the first valid AI result, or after an inference error, use FSR1 as
-   a temporary fallback instead of showing a blank frame.
+   Before the first valid AI result, after an inference error, or when the
+   model/DirectML backend cannot initialize, use FSR1 as a temporary fallback
+   instead of showing a blank frame or closing the capture session.
 
 The current path is a correctness bridge. CPU staging readback and CPU-to-D3D11
 upload still occur each inference, and the model input is capped at 1 megapixel.
