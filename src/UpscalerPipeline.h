@@ -7,6 +7,7 @@
 #include <winrt/base.h>
 #include <cstdint>
 #include <array>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,8 @@ private:
     uint32_t m_rlfnOutputWidth = 0;
     uint32_t m_rlfnOutputHeight = 0;
     bool m_hasRlfnOutput = false;
+    std::chrono::steady_clock::time_point m_rlfnOutputTimestamp{};
+    bool m_rlfnStaleFallbackLogged = false;
     std::vector<float> m_rlfnInput;
     std::vector<float> m_rlfnOutput;
     std::vector<uint8_t> m_rlfnRgba;
