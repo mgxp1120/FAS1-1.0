@@ -58,3 +58,48 @@ jobs:
       - name: Test ONNX Runtime session configuration
         working-directory: tools/rlfn
         run: python test_runtime_utils.py
+
+  validate-official-rlfn:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout FAS1
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned ByteDance RLFN source
+        uses: actions/checkout@v4
+        with:
+          repository: bytedance/RLFN
+          ref: bccfde91bf8b2de80789ec033a029e6f2a932330
+          path: upstream/RLFN
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU PyTorch and ONNX dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy onnx onnxruntime
+
+      - name: Download and verify official checkpoint
+        run: python tools/rlfn/fetch_checkpoint.py --output assets/models/rlfn_ntire_x4.pth
+
+      - name: Export official checkpoint and compare PyTorch with ONNX Runtime
+        run: >-
+          python tools/rlfn/export_onnx.py
+          --rlfn-root upstream/RLFN
+          --weights assets/models/rlfn_ntire_x4.pth
+          --output build/rlfn_ntire_x4.onnx
+          --height 32
+          --width 32
+          --verify-runtime
+
+      - name: Validate actual exported RLFN model
+        run: >-
+          python tools/rlfn/validate_model.py
+          --model build/rlfn_ntire_x4.onnx
+          --sizes 32x48 64x64 48x80
