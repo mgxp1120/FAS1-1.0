@@ -103,3 +103,11 @@ jobs:
           python tools/rlfn/validate_model.py
           --model build/rlfn_ntire_x4.onnx
           --sizes 32x48 64x64 48x80
+
+      - name: Upload validated RLFN ONNX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rlfn-ntire-x4-onnx
+          path: build/rlfn_ntire_x4.onnx
+          if-no-files-found: error
+          retention-days: 14
