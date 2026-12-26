@@ -30,6 +30,7 @@ RlfnRuntime::~RlfnRuntime() {
 }
 
 void RlfnRuntime::Shutdown() {
+    m_scale = 4;
 #ifdef ARS1_HAS_ONNXRUNTIME
     m_session.reset();
     m_dmlDevice = nullptr;
@@ -151,6 +152,17 @@ bool RlfnRuntime::Initialize(
         }
 
         Ort::AllocatorWithDefaultOptions allocator;
+        const auto modelMetadata = session->GetModelMetadata();
+        auto scaleMetadata = modelMetadata.LookupCustomMetadataMapAllocated(
+            "ars1.scale", allocator);
+        if (!scaleMetadata) {
+            throw std::runtime_error("RLFN ONNX model is missing required ars1.scale metadata.");
+        }
+        const unsigned long parsedScale = std::stoul(scaleMetadata.get());
+        if (parsedScale != 2ul && parsedScale != 4ul) {
+            throw std::runtime_error("RLFN ONNX ars1.scale must be 2 or 4.");
+        }
+        const uint32_t modelScale = static_cast<uint32_t>(parsedScale);
         auto inputName = session->GetInputNameAllocated(0, allocator);
         auto outputName = session->GetOutputNameAllocated(0, allocator);
         if (!inputName || !outputName) {
@@ -176,7 +188,9 @@ bool RlfnRuntime::Initialize(
         m_outputName = outputName.get();
         m_session = std::move(session);
         m_provider = provider;
-        LogInfo(std::string("RLFN ONNX session ready (") + GetProviderName() + ").");
+        m_scale = modelScale;
+        LogInfo(std::string("RLFN ONNX session ready (") + GetProviderName() +
+            ", scale x" + std::to_string(m_scale) + ").");
         return true;
     } catch (const Ort::Exception& ex) {
         LogError(std::string("RLFN ONNX Runtime initialization failed: ") + ex.what());
@@ -208,8 +222,8 @@ bool RlfnRuntime::Run(
         return false;
     }
     if (!input || width == 0 || height == 0 ||
-        width > static_cast<uint32_t>(std::numeric_limits<int64_t>::max() / 4) ||
-        height > static_cast<uint32_t>(std::numeric_limits<int64_t>::max() / 4)) {
+        width > static_cast<uint32_t>(std::numeric_limits<int64_t>::max() / m_scale) ||
+        height > static_cast<uint32_t>(std::numeric_limits<int64_t>::max() / m_scale)) {
         error = "Invalid RLFN input pointer or dimensions.";
         return false;
     }
@@ -221,8 +235,8 @@ bool RlfnRuntime::Run(
         return false;
     }
     const uint64_t inputCount64 = inputPixels * 3u;
-    const uint64_t outputWidth = static_cast<uint64_t>(width) * 4u;
-    const uint64_t outputHeight = static_cast<uint64_t>(height) * 4u;
+    const uint64_t outputWidth = static_cast<uint64_t>(width) * m_scale;
+    const uint64_t outputHeight = static_cast<uint64_t>(height) * m_scale;
     const uint64_t outputCount64 = outputWidth * outputHeight * 3u;
     if (inputCount64 > std::numeric_limits<std::size_t>::max() ||
         outputCount64 > std::numeric_limits<std::size_t>::max() ||
@@ -304,8 +318,8 @@ bool RlfnRuntime::RunD3D12Resources(
     }
 
     const uint64_t inputCount = static_cast<uint64_t>(width) * height * 3ull;
-    const uint64_t outputWidth = static_cast<uint64_t>(width) * 4ull;
-    const uint64_t outputHeight = static_cast<uint64_t>(height) * 4ull;
+    const uint64_t outputWidth = static_cast<uint64_t>(width) * m_scale;
+    const uint64_t outputHeight = static_cast<uint64_t>(height) * m_scale;
     const uint64_t outputCount = outputWidth * outputHeight * 3ull;
     if (inputCount > std::numeric_limits<std::size_t>::max() / sizeof(float) ||
         outputCount > std::numeric_limits<std::size_t>::max() / sizeof(float)) {
@@ -428,8 +442,8 @@ bool RlfnRuntime::RunD3D12Buffers(
     }
 
     const uint64_t inputCount64 = static_cast<uint64_t>(width) * height * 3ull;
-    const uint64_t outputWidth64 = static_cast<uint64_t>(width) * 4ull;
-    const uint64_t outputHeight64 = static_cast<uint64_t>(height) * 4ull;
+    const uint64_t outputWidth64 = static_cast<uint64_t>(width) * m_scale;
+    const uint64_t outputHeight64 = static_cast<uint64_t>(height) * m_scale;
     const uint64_t outputCount64 = outputWidth64 * outputHeight64 * 3ull;
     if (inputCount64 > std::numeric_limits<std::size_t>::max() / sizeof(float) ||
         outputCount64 > std::numeric_limits<std::size_t>::max() / sizeof(float) ||
