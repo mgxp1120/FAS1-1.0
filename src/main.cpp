@@ -199,6 +199,8 @@ int main(int argc, char** argv) {
                 config.mode = ars1::UpscaleMode::Quality;
             } else if (::_stricmp(modeStr, "performance") == 0 || ::_stricmp(modeStr, "bilinear") == 0) {
                 config.mode = ars1::UpscaleMode::Performance;
+            } else if (::_stricmp(modeStr, "rlfn") == 0 || ::_stricmp(modeStr, "ai") == 0) {
+                config.mode = ars1::UpscaleMode::Rlfn;
             } else {
                 ars1::LogError(std::string("Unknown --mode value: ") + modeStr);
                 PrintUsage();
@@ -239,6 +241,11 @@ int main(int argc, char** argv) {
     if (selfTest) {
         const bool passed = ars1::ShaderLibrary::RunSelfTest();
         return passed ? 0 : 1;
+    }
+
+    if (config.mode == ars1::UpscaleMode::Rlfn) {
+        ars1::LogError("RLFN AI mode is not runtime-enabled yet. The ONNX model and GPU inference backend are still being integrated; use quality or performance for now.");
+        return 2;
     }
 
     const auto windows = ars1::WindowEnumerator::Enumerate();
