@@ -124,9 +124,10 @@ The native executable includes a resolution sweep:
 .\ARS1.exe --rlfn-benchmark .\models\rlfn_ntire_x4.onnx --rlfn-provider dml
 ~~~
 
-It warms up each model and reports the median of three inference runs at
-160x90, 240x135, 320x180, and 480x270, along with the model output dimensions
-and theoretical inference FPS. These timings exclude capture, staging
+It warms up each model and reports the median of three inference runs. The x2
+sweep includes 240x135, 320x180, 480x270, and 960x540 (the 1080p target input);
+the x4 sweep includes 160x90, 240x135, 320x180, and 480x270. Each result
+includes model output dimensions and theoretical inference FPS. These timings exclude capture, staging
 readback, CPU tensor conversion, upload, sharpening, and presentation. They
 are not game FPS.
 
