@@ -510,6 +510,16 @@ bool UpscalerPipeline::RunRlfnInference(
             m_rlfnOutputTex.get(), 0, nullptr, m_rlfnRgba.data(), outputWidth * 4u, 0);
         m_hasRlfnOutput = true;
         newOutputReady = true;
+        static bool loggedFirstInference = false;
+        if (!loggedFirstInference) {
+            LogInfo("RLFN first live inference completed: " +
+                std::to_string(completedInputWidth) + "x" +
+                std::to_string(completedInputHeight) + " input, " +
+                std::to_string(inferenceMs) + " ms model time (" +
+                std::to_string(inferenceMs > 0.0 ? 1000.0 / inferenceMs : 0.0) +
+                " inference FPS). This excludes capture, readback, upload and presentation.");
+            loggedFirstInference = true;
+        }
     }
 
     // Keep at most one inference in flight. Drop new captures while busy
@@ -588,6 +598,13 @@ bool UpscalerPipeline::RunRlfnInference(
         }
         m_rlfnInputWidth = aiWidth;
         m_rlfnInputHeight = aiHeight;
+        LogInfo("RLFN resolution mapping: capture " +
+            std::to_string(sourceDesc.Width) + "x" + std::to_string(sourceDesc.Height) +
+            ", active frame " + std::to_string(srcWidth) + "x" + std::to_string(srcHeight) +
+            " -> model input " + std::to_string(aiWidth) + "x" + std::to_string(aiHeight) +
+            " -> model output " + std::to_string(aiWidth * 4u) + "x" +
+            std::to_string(aiHeight * 4u) + " -> viewport " +
+            std::to_string(targetWidth) + "x" + std::to_string(targetHeight) + ".");
     }
 
     if (!RunBilinearPass(context, inputSrv, m_rlfnInputUav.get(), aiWidth, aiHeight)) {
