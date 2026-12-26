@@ -177,6 +177,197 @@ bool CheckRlfnTensorParity(
     return true;
 }
 
+bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
+    constexpr uint32_t kSourceWidth = 32;
+    constexpr uint32_t kSourceHeight = 32;
+    constexpr uint32_t kOutputWidth = 64;
+    constexpr uint32_t kOutputHeight = 64;
+
+    ars1::D3D11Context d3d;
+    if (!d3d.InitializeDeviceOnly()) {
+        ars1::LogError("RLFN pipeline smoke test could not initialize D3D11.");
+        return false;
+    }
+
+    ars1::UpscalerPipeline pipeline;
+    if (!pipeline.Initialize(d3d.GetDevice(), d3d.GetLinearClampSampler())) {
+        ars1::LogError("RLFN pipeline smoke test could not initialize shaders.");
+        return false;
+    }
+    if (!pipeline.InitializeRlfn(modelPath, ars1::RlfnExecutionProvider::DirectML)) {
+        ars1::LogError("RLFN pipeline smoke test could not initialize DirectML.");
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC sourceDesc{};
+    sourceDesc.Width = kSourceWidth;
+    sourceDesc.Height = kSourceHeight;
+    sourceDesc.MipLevels = 1;
+    sourceDesc.ArraySize = 1;
+    sourceDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sourceDesc.SampleDesc.Count = 1;
+    sourceDesc.Usage = D3D11_USAGE_DEFAULT;
+    sourceDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    std::vector<uint8_t> sourcePixels(
+        static_cast<std::size_t>(kSourceWidth) * kSourceHeight * 4u);
+    for (uint32_t y = 0; y < kSourceHeight; ++y) {
+        for (uint32_t x = 0; x < kSourceWidth; ++x) {
+            const std::size_t offset =
+                (static_cast<std::size_t>(y) * kSourceWidth + x) * 4u;
+            // Deliberately distinct B/G/R gradients catch channel-order errors.
+            sourcePixels[offset + 0u] = static_cast<uint8_t>(32u + x * 5u);
+            sourcePixels[offset + 1u] = static_cast<uint8_t>(48u + y * 4u);
+            sourcePixels[offset + 2u] = static_cast<uint8_t>(80u + ((x + y) % 24u) * 5u);
+            sourcePixels[offset + 3u] = 255u;
+        }
+    }
+
+    D3D11_SUBRESOURCE_DATA sourceData{};
+    sourceData.pSysMem = sourcePixels.data();
+    sourceData.SysMemPitch = kSourceWidth * 4u;
+    winrt::com_ptr<ID3D11Texture2D> sourceTexture;
+    HRESULT hr = d3d.GetDevice()->CreateTexture2D(
+        &sourceDesc, &sourceData, sourceTexture.put());
+    if (FAILED(hr)) {
+        ars1::LogError("RLFN pipeline smoke test could not create the synthetic input texture: " +
+                       ars1::FormatHResult(hr));
+        return false;
+    }
+
+    winrt::com_ptr<ID3D11ShaderResourceView> sourceSrv;
+    hr = d3d.GetDevice()->CreateShaderResourceView(
+        sourceTexture.get(), nullptr, sourceSrv.put());
+    if (FAILED(hr)) {
+        ars1::LogError("RLFN pipeline smoke test could not create the input SRV: " +
+                       ars1::FormatHResult(hr));
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC outputDesc{};
+    outputDesc.Width = kOutputWidth;
+    outputDesc.Height = kOutputHeight;
+    outputDesc.MipLevels = 1;
+    outputDesc.ArraySize = 1;
+    outputDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    outputDesc.SampleDesc.Count = 1;
+    outputDesc.Usage = D3D11_USAGE_DEFAULT;
+    outputDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+
+    winrt::com_ptr<ID3D11Texture2D> outputTexture;
+    hr = d3d.GetDevice()->CreateTexture2D(
+        &outputDesc, nullptr, outputTexture.put());
+    if (FAILED(hr)) {
+        ars1::LogError("RLFN pipeline smoke test could not create the output texture: " +
+                       ars1::FormatHResult(hr));
+        return false;
+    }
+
+    winrt::com_ptr<ID3D11RenderTargetView> outputRtv;
+    hr = d3d.GetDevice()->CreateRenderTargetView(
+        outputTexture.get(), nullptr, outputRtv.put());
+    if (FAILED(hr)) {
+        ars1::LogError("RLFN pipeline smoke test could not create the output RTV: " +
+                       ars1::FormatHResult(hr));
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC stagingDesc = outputDesc;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    winrt::com_ptr<ID3D11Texture2D> stagingTexture;
+    hr = d3d.GetDevice()->CreateTexture2D(
+        &stagingDesc, nullptr, stagingTexture.put());
+    if (FAILED(hr)) {
+        ars1::LogError("RLFN pipeline smoke test could not create readback texture: " +
+                       ars1::FormatHResult(hr));
+        return false;
+    }
+
+    constexpr FLOAT clearColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    d3d.GetContext()->ClearRenderTargetView(outputRtv.get(), clearColor);
+
+    ars1::AppConfig config{};
+    config.mode = ars1::UpscaleMode::Rlfn;
+    config.enableSharpen = false;
+    config.keepAspectRatio = false;
+    const ars1::ViewportRect viewport{
+        0, 0, static_cast<int>(kOutputWidth), static_cast<int>(kOutputHeight) };
+
+    bool rendered = false;
+    ars1::FrameTimings timings{};
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::minutes(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+        timings = {};
+        if (pipeline.RenderFrame(
+                d3d.GetContext(),
+                sourceSrv.get(),
+                kSourceWidth,
+                kSourceHeight,
+                outputRtv.get(),
+                kOutputWidth,
+                kOutputHeight,
+                viewport,
+                config,
+                timings) &&
+            timings.aiMs > 0.0) {
+            rendered = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    if (!rendered) {
+        ars1::LogError("RLFN end-to-end pipeline smoke test timed out before presenting an AI frame.");
+        return false;
+    }
+
+    d3d.GetContext()->CopyResource(stagingTexture.get(), outputTexture.get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = d3d.GetContext()->Map(
+        stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr) || !mapped.pData) {
+        ars1::LogError("RLFN pipeline smoke test could not read the presented frame: " +
+                       ars1::FormatHResult(hr));
+        return false;
+    }
+
+    const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
+    const std::size_t centerOffset =
+        static_cast<std::size_t>(kOutputHeight / 2u) * mapped.RowPitch +
+        static_cast<std::size_t>(kOutputWidth / 2u) * 4u;
+    const uint8_t centerR = pixels[centerOffset + 0u];
+    const uint8_t centerG = pixels[centerOffset + 1u];
+    const uint8_t centerB = pixels[centerOffset + 2u];
+    const uint8_t centerA = pixels[centerOffset + 3u];
+    D3D11_RANGE noWrites{ 0, 0 };
+    d3d.GetContext()->Unmap(stagingTexture.get(), 0);
+
+    if (centerA != 255u ||
+        static_cast<unsigned>(centerR) +
+        static_cast<unsigned>(centerG) +
+        static_cast<unsigned>(centerB) < 12u) {
+        ars1::LogError(
+            "RLFN end-to-end pipeline produced an invalid center pixel (RGBA=" +
+            std::to_string(centerR) + "," +
+            std::to_string(centerG) + "," +
+            std::to_string(centerB) + "," +
+            std::to_string(centerA) + ").");
+        return false;
+    }
+
+    char report[160]{};
+    std::snprintf(
+        report, sizeof(report),
+        "RLFN end-to-end pipeline PASS (%ux%u -> %ux%u, AI %.2f ms, center RGBA=%u,%u,%u,%u).",
+        kSourceWidth, kSourceHeight, kOutputWidth, kOutputHeight, timings.aiMs,
+        centerR, centerG, centerB, centerA);
+    ars1::LogInfo(report);
+    return true;
+}
+
 void EnableDpiAwareness() {
     using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
     HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
@@ -482,6 +673,10 @@ int main(int argc, char** argv) {
         worker.Stop();
         ars1::LogInfo(std::string("RLFN native worker tests passed using ") +
                       runtime.GetProviderName() + ".");
+        if (rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML &&
+            !RunRlfnPipelineSmokeTest(rlfnSelfTestModel)) {
+            return 1;
+        }
         return 0;
     }
 
