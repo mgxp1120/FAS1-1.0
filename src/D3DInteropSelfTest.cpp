@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <d3d11_4.h>
 #include <d3d12.h>
+#include <d3dcompiler.h>
 #include <dxgi1_2.h>
 
 namespace ars1 {
@@ -85,7 +86,7 @@ bool RunD3DInteropSelfTest() {
     // The resource crossing the API boundary is read-only from D3D12.
     // Keep it to an SRV binding; render into a separate D3D11-only texture
     // and copy into this NT-shared texture before signaling the fence.
-    textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
     winrt::com_ptr<ID3D11Texture2D> texture11;
@@ -215,100 +216,138 @@ bool RunD3DInteropSelfTest() {
         return false;
     }
 
-    const D3D12_RESOURCE_DESC sharedDesc = texture12->GetDesc();
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    UINT numRows = 0;
-    UINT64 rowSizeBytes = 0;
-    UINT64 totalBytes = 0;
-    device12->GetCopyableFootprints(
-        &sharedDesc, 0, 1, 0, &footprint, &numRows, &rowSizeBytes, &totalBytes);
-    if (totalBytes == 0 || footprint.Footprint.RowPitch == 0) {
-        LogError("D3D11/D3D12 interop selftest received an invalid copy footprint.");
+    // Exercise the actual GPU-resident handoff: D3D12 compute writes the
+    // D3D11-created shared texture as a UAV, then D3D11 waits on the shared
+    // fence and reads the result without an intermediate CPU copy.
+    static constexpr char computeShader[] = R"(
+        RWTexture2D<float4> OutputTexture : register(u0);
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 tid : SV_DispatchThreadID) {
+            if (tid.x < 16 && tid.y < 16) {
+                OutputTexture[tid.xy] = float4(0.125, 0.375, 0.625, 1.0);
+            }
+        })";
+
+    winrt::com_ptr<ID3DBlob> shaderBlob;
+    winrt::com_ptr<ID3DBlob> shaderErrors;
+    hr = ::D3DCompile(
+        computeShader, sizeof(computeShader) - 1,
+        "D3DInteropSelfTest.hlsl", nullptr, nullptr,
+        "CSMain", "cs_5_1",
+        D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
+        0, shaderBlob.put(), shaderErrors.put());
+    if (FAILED(hr) || !shaderBlob) {
+        const std::string detail = shaderErrors && shaderErrors->GetBufferSize()
+            ? std::string(static_cast<const char*>(shaderErrors->GetBufferPointer()),
+                          shaderErrors->GetBufferSize())
+            : FormatHResult(hr);
+        LogError("D3D11/D3D12 interop selftest could not compile its compute shader: " + detail);
         return false;
     }
 
-    D3D12_HEAP_PROPERTIES readbackHeap{};
-    readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
-    readbackHeap.CreationNodeMask = 1;
-    readbackHeap.VisibleNodeMask = 1;
+    D3D12_DESCRIPTOR_RANGE uavRange{};
+    uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    uavRange.NumDescriptors = 1;
+    uavRange.BaseShaderRegister = 0;
+    uavRange.RegisterSpace = 0;
+    uavRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
-    D3D12_RESOURCE_DESC readbackDesc{};
-    readbackDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    readbackDesc.Width = totalBytes;
-    readbackDesc.Height = 1;
-    readbackDesc.DepthOrArraySize = 1;
-    readbackDesc.MipLevels = 1;
-    readbackDesc.Format = DXGI_FORMAT_UNKNOWN;
-    readbackDesc.SampleDesc.Count = 1;
-    readbackDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_ROOT_PARAMETER rootParameter{};
+    rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rootParameter.DescriptorTable.NumDescriptorRanges = 1;
+    rootParameter.DescriptorTable.pDescriptorRanges = &uavRange;
+    rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    winrt::com_ptr<ID3D12Resource> readback12;
-    hr = device12->CreateCommittedResource(
-        &readbackHeap,
-        D3D12_HEAP_FLAG_NONE,
-        &readbackDesc,
-        D3D12_RESOURCE_STATE_COPY_DEST,
-        nullptr,
-        IID_PPV_ARGS(readback12.put()));
-    if (FAILED(hr)) {
-        LogError("D3D11/D3D12 interop selftest failed to create a readback buffer: " +
+    D3D12_ROOT_SIGNATURE_DESC rootDesc{};
+    rootDesc.NumParameters = 1;
+    rootDesc.pParameters = &rootParameter;
+    rootDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+    winrt::com_ptr<ID3DBlob> rootBlob;
+    winrt::com_ptr<ID3DBlob> rootErrors;
+    hr = ::D3D12SerializeRootSignature(
+        &rootDesc, D3D_ROOT_SIGNATURE_VERSION_1,
+        rootBlob.put(), rootErrors.put());
+    if (FAILED(hr) || !rootBlob) {
+        LogError("D3D11/D3D12 interop selftest could not serialize its compute root signature: " +
                  FormatHResult(hr));
         return false;
     }
 
-    winrt::com_ptr<ID3D12CommandAllocator> allocator12;
-    hr = device12->CreateCommandAllocator(
-        D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(allocator12.put()));
+    winrt::com_ptr<ID3D12RootSignature> rootSignature;
+    hr = device12->CreateRootSignature(
+        0, rootBlob->GetBufferPointer(), rootBlob->GetBufferSize(),
+        IID_PPV_ARGS(rootSignature.put()));
     if (FAILED(hr)) {
-        LogError("D3D11/D3D12 interop selftest failed to create a command allocator: " +
+        LogError("D3D11/D3D12 interop selftest could not create its compute root signature: " +
                  FormatHResult(hr));
         return false;
     }
 
-    winrt::com_ptr<ID3D12GraphicsCommandList> list12;
-    hr = device12->CreateCommandList(
-        0,
-        D3D12_COMMAND_LIST_TYPE_COMPUTE,
-        allocator12.get(),
-        nullptr,
-        IID_PPV_ARGS(list12.put()));
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
+    pipelineDesc.pRootSignature = rootSignature.get();
+    pipelineDesc.CS.pShaderBytecode = shaderBlob->GetBufferPointer();
+    pipelineDesc.CS.BytecodeLength = shaderBlob->GetBufferSize();
+    winrt::com_ptr<ID3D12PipelineState> pipelineState;
+    hr = device12->CreateComputePipelineState(
+        &pipelineDesc, IID_PPV_ARGS(pipelineState.put()));
     if (FAILED(hr)) {
-        LogError("D3D11/D3D12 interop selftest failed to create a command list: " +
+        LogError("D3D11/D3D12 interop selftest could not create its compute pipeline: " +
                  FormatHResult(hr));
         return false;
     }
 
-    D3D12_RESOURCE_BARRIER toCopy{};
-    toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    toCopy.Transition.pResource = texture12.get();
-    toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
-    toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-    toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    list12->ResourceBarrier(1, &toCopy);
+    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
+    heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    heapDesc.NumDescriptors = 1;
+    heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    winrt::com_ptr<ID3D12DescriptorHeap> descriptorHeap;
+    hr = device12->CreateDescriptorHeap(
+        &heapDesc, IID_PPV_ARGS(descriptorHeap.put()));
+    if (FAILED(hr)) {
+        LogError("D3D11/D3D12 interop selftest could not create its UAV descriptor heap: " +
+                 FormatHResult(hr));
+        return false;
+    }
 
-    D3D12_TEXTURE_COPY_LOCATION sourceLocation{};
-    sourceLocation.pResource = texture12.get();
-    sourceLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    sourceLocation.SubresourceIndex = 0;
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+    uavDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    device12->CreateUnorderedAccessView(
+        texture12.get(), nullptr, &uavDesc,
+        descriptorHeap->GetCPUDescriptorHandleForHeapStart());
 
-    D3D12_TEXTURE_COPY_LOCATION destinationLocation{};
-    destinationLocation.pResource = readback12.get();
-    destinationLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    destinationLocation.PlacedFootprint = footprint;
-    list12->CopyTextureRegion(
-        &destinationLocation, 0, 0, 0, &sourceLocation, nullptr);
+    D3D12_RESOURCE_BARRIER toUav{};
+    toUav.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toUav.Transition.pResource = texture12.get();
+    toUav.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    toUav.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    toUav.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    list12->ResourceBarrier(1, &toUav);
+    ID3D12DescriptorHeap* heaps[] = { descriptorHeap.get() };
+    list12->SetDescriptorHeaps(1, heaps);
+    list12->SetComputeRootSignature(rootSignature.get());
+    list12->SetPipelineState(pipelineState.get());
+    list12->SetComputeRootDescriptorTable(
+        0, descriptorHeap->GetGPUDescriptorHandleForHeapStart());
+    list12->Dispatch(2, 2, 1);
+
+    D3D12_RESOURCE_BARRIER uavBarrier{};
+    uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uavBarrier.UAV.pResource = texture12.get();
+    list12->ResourceBarrier(1, &uavBarrier);
 
     D3D12_RESOURCE_BARRIER toCommon{};
     toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     toCommon.Transition.pResource = texture12.get();
-    toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
     toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     list12->ResourceBarrier(1, &toCommon);
 
     hr = list12->Close();
     if (FAILED(hr)) {
-        LogError("D3D11/D3D12 interop selftest failed to close the copy list: " +
+        LogError("D3D11/D3D12 interop selftest failed to close the compute list: " +
                  FormatHResult(hr));
         return false;
     }
@@ -317,7 +356,7 @@ bool RunD3DInteropSelfTest() {
 
     hr = queue12->Signal(fence12.get(), 2);
     if (FAILED(hr)) {
-        LogError("D3D11/D3D12 interop selftest failed to signal from D3D12: " +
+        LogError("D3D11/D3D12 interop selftest failed to signal compute completion: " +
                  FormatHResult(hr));
         return false;
     }
@@ -330,14 +369,14 @@ bool RunD3DInteropSelfTest() {
     hr = fence11->SetEventOnCompletion(2, completionEvent);
     if (FAILED(hr)) {
         ::CloseHandle(completionEvent);
-        LogError("D3D11/D3D12 interop selftest failed to register fence completion: " +
+        LogError("D3D11/D3D12 interop selftest failed to register compute completion: " +
                  FormatHResult(hr));
         return false;
     }
     hr = context11_4->Wait(fence11.get(), 2);
     if (FAILED(hr)) {
         ::CloseHandle(completionEvent);
-        LogError("D3D11/D3D12 interop selftest failed to wait from D3D11: " +
+        LogError("D3D11/D3D12 interop selftest failed to wait for D3D12 compute: " +
                  FormatHResult(hr));
         return false;
     }
@@ -346,44 +385,55 @@ bool RunD3DInteropSelfTest() {
     const DWORD waitResult = ::WaitForSingleObject(completionEvent, 10000);
     ::CloseHandle(completionEvent);
     if (waitResult != WAIT_OBJECT_0 || fence11->GetCompletedValue() < 2) {
-        LogError("D3D11/D3D12 interop selftest timed out waiting for the shared fence.");
+        LogError("D3D11/D3D12 interop selftest timed out waiting for shared compute completion.");
         return false;
     }
 
-    void* mapped = nullptr;
-    D3D12_RANGE readRange{ 0, static_cast<SIZE_T>(totalBytes) };
-    hr = readback12->Map(0, &readRange, &mapped);
-    if (FAILED(hr) || !mapped) {
-        LogError("D3D11/D3D12 interop selftest failed to map the readback buffer: " +
+    D3D11_TEXTURE2D_DESC stagingDesc = textureDesc;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags = 0;
+    stagingDesc.MiscFlags = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    winrt::com_ptr<ID3D11Texture2D> stagingTexture;
+    hr = device11->CreateTexture2D(&stagingDesc, nullptr, stagingTexture.put());
+    if (FAILED(hr)) {
+        LogError("D3D11/D3D12 interop selftest could not create a verification staging texture: " +
                  FormatHResult(hr));
         return false;
     }
+    context11->CopyResource(stagingTexture.get(), texture11.get());
 
-    const auto* bytes = static_cast<const uint8_t*>(mapped);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = context11->Map(stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr) || !mapped.pData) {
+        LogError("D3D11/D3D12 interop selftest could not map the compute result: " +
+                 FormatHResult(hr));
+        return false;
+    }
+    const auto* bytes = static_cast<const uint8_t*>(mapped.pData);
     const std::size_t pixelOffset =
-        static_cast<std::size_t>(footprint.Offset) +
-        static_cast<std::size_t>(textureDesc.Height / 2) * footprint.Footprint.RowPitch +
+        static_cast<std::size_t>(textureDesc.Height / 2) * mapped.RowPitch +
         static_cast<std::size_t>(textureDesc.Width / 2) * 4u;
-    const bool pixelMatches =
-        bytes[pixelOffset + 0] >= 63 && bytes[pixelOffset + 0] <= 65 &&
-        bytes[pixelOffset + 1] >= 127 && bytes[pixelOffset + 1] <= 129 &&
-        bytes[pixelOffset + 2] >= 190 && bytes[pixelOffset + 2] <= 192 &&
-        bytes[pixelOffset + 3] == 255;
-    D3D12_RANGE noWrites{ 0, 0 };
-    readback12->Unmap(0, &noWrites);
+    const uint8_t actualR = bytes[pixelOffset + 0];
+    const uint8_t actualG = bytes[pixelOffset + 1];
+    const uint8_t actualB = bytes[pixelOffset + 2];
+    const uint8_t actualA = bytes[pixelOffset + 3];
+    context11->Unmap(stagingTexture.get(), 0);
 
+    const bool pixelMatches =
+        actualR >= 31 && actualR <= 33 &&
+        actualG >= 95 && actualG <= 97 &&
+        actualB >= 158 && actualB <= 160 &&
+        actualA == 255;
     if (!pixelMatches) {
         LogError(
-            "D3D11/D3D12 interop selftest copied unexpected texture pixel data "
-            "(RGBA=" +
-            std::to_string(bytes[pixelOffset + 0]) + "," +
-            std::to_string(bytes[pixelOffset + 1]) + "," +
-            std::to_string(bytes[pixelOffset + 2]) + "," +
-            std::to_string(bytes[pixelOffset + 3]) + ").");
+            "D3D11/D3D12 interop compute shader wrote unexpected pixel data (RGBA=" +
+            std::to_string(actualR) + "," + std::to_string(actualG) + "," +
+            std::to_string(actualB) + "," + std::to_string(actualA) + ").");
         return false;
     }
 
-    LogInfo("D3D11/D3D12 shared texture content and fence handoff selftest PASS.");
+    LogInfo("D3D11/D3D12 shared-texture compute write and bidirectional fence handoff selftest PASS.");
     return true;
 }
 
