@@ -146,9 +146,9 @@ each frame. Load the ONNX model once, keep the session alive, and serialize
 calls to a DirectML session.
 
 DirectML's ONNX Runtime provider runs on Direct3D 12. The FAS1 renderer is
-currently Direct3D 11. A production-quality path should therefore use a
-GPU-to-GPU resource bridge rather than downloading every captured frame to
-system memory:
+currently Direct3D 11. The experimental live path uses a GPU-to-GPU resource
+bridge rather than downloading every captured frame to system memory. Its
+implementation stages are:
 
 1. Create dedicated, single-mip D3D11 shared textures for the preprocessed
    input and output. For NT-handle sharing, set both
