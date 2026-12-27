@@ -753,6 +753,18 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
             return m_hasRlfnOutput;
         }
 
+        D3D11_FEATURE_DATA_D3D11_OPTIONS d3d11Options{};
+        const HRESULT featureSupportHr = m_device->CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS, &d3d11Options, sizeof(d3d11Options));
+        if (FAILED(featureSupportHr) || !d3d11Options.ExtendedResourceSharing) {
+            std::string reason =
+                "D3D11 adapter does not support ExtendedResourceSharing for shared UAV textures";
+            if (FAILED(featureSupportHr)) {
+                reason += " (" + FormatHResult(featureSupportHr) + ")";
+            }
+            return fallbackToCpu(reason + ".");
+        }
+
         m_rlfnInputUav = nullptr;
         m_rlfnInputSrv = nullptr;
         m_rlfnInputTex = nullptr;
@@ -771,10 +783,11 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
         sharedInputDesc.Usage = D3D11_USAGE_DEFAULT;
         sharedInputDesc.BindFlags =
             D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-        // D3D11/D3D12 ownership is ordered by the shared ID3D11Fence below.
-        // Do not request SHARED_KEYEDMUTEX: that flag requires AcquireSync/ReleaseSync
-        // on every access, while this interop path uses fence ownership instead.
-        sharedInputDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+        // Use NT handles for cross-API sharing. The legacy SHARED bit marks
+        // the resource as shareable; synchronization is provided only by the
+        // shared ID3D11Fence below, not by a keyed mutex.
+        sharedInputDesc.MiscFlags =
+            D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
         HRESULT hr = m_device->CreateTexture2D(
             &sharedInputDesc, nullptr, m_rlfnInputTex.put());
