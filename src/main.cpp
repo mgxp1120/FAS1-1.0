@@ -91,7 +91,8 @@ void PrintUsage() {
         << "  ARS1.exe --stretch                   Fill the screen (default keeps aspect ratio)\n"
         << "  ARS1.exe --resize <WxH>              Resize the game window before upscaling\n"
         << "  ARS1.exe --no-sharpen                Disable RCAS\n"
-        << "  ARS1.exe --vsync                     Enable VSync presentation\n"
+        << "  ARS1.exe --vsync                     Enable VSync presentation (default)\n"
+        << "  ARS1.exe --no-vsync                  Disable VSync presentation\n"
         << "  ARS1.exe --no-cursor                 Disable cursor capture\n"
         << "  ARS1.exe --stop-event <name>         Named event used by the FAS1 launcher\n"
         << "Hotkeys while running:\n"
@@ -1284,7 +1285,8 @@ int main(int argc, char** argv) {
 
     // The GUI launcher owns Ctrl+Alt+S when it provides a named stop event.
     // Standalone ARS1 sessions register the hotkey themselves.
-    const bool stopHotkeyOk = stopEventName.empty() && ::RegisterHotKey(
+    const bool stopHotkeyOwnedByLauncher = !stopEventName.empty();
+    const bool stopHotkeyOk = stopHotkeyOwnedByLauncher || ::RegisterHotKey(
         nullptr, ars1::kHotkeyStopId, ars1::kHotkeyStopMods, ars1::kHotkeyStopKey) != FALSE;
     const bool overlayHotkeyOk = ::RegisterHotKey(
         nullptr, ars1::kHotkeyOverlayId, ars1::kHotkeyOverlayMods, ars1::kHotkeyOverlayKey) != FALSE;
@@ -1560,7 +1562,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (stopHotkeyOk) {
+    if (stopHotkeyOk && !stopHotkeyOwnedByLauncher) {
         ::UnregisterHotKey(nullptr, ars1::kHotkeyStopId);
     }
     if (overlayHotkeyOk) {
