@@ -36,7 +36,7 @@ public:
             config.stepPermille == 0u ||
             config.downscaleThresholdPermille < 800u ||
             config.downscaleThresholdPermille >= 1000u ||
-            config.upscaleThresholdPermille <= 1000u ||
+            config.upscaleThresholdPermille <= config.downscaleThresholdPermille ||
             config.upscaleThresholdPermille > 1300u ||
             config.downscaleConfirmSamples == 0u ||
             config.upscaleConfirmSamples == 0u ||
