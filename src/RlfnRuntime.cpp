@@ -1277,7 +1277,43 @@ bool RlfnRuntime::RunGpuInterop(
         return false;
     }
 
-    const auto createAndSubmit = [this](
+    std::vector<winrt::com_ptr<ID3D12CommandAllocator>> inFlightAllocators;
+    std::vector<winrt::com_ptr<ID3D12GraphicsCommandList>> inFlightLists;
+
+    const auto submitBarriers = [this, &inFlightAllocators, &inFlightLists](
+        const std::vector<D3D12_RESOURCE_BARRIER>& barriers,
+        std::string& submitError) -> bool {
+        winrt::com_ptr<ID3D12CommandAllocator> allocator;
+        HRESULT localHr = m_d3d12Device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(allocator.put()));
+        if (FAILED(localHr)) {
+            submitError = "Could not create a GPU RLFN barrier allocator: " + FormatHResult(localHr);
+            return false;
+        }
+        winrt::com_ptr<ID3D12GraphicsCommandList> list;
+        localHr = m_d3d12Device->CreateCommandList(
+            0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator.get(), nullptr,
+            IID_PPV_ARGS(list.put()));
+        if (FAILED(localHr)) {
+            submitError = "Could not create a GPU RLFN barrier command list: " + FormatHResult(localHr);
+            return false;
+        }
+        if (!barriers.empty()) {
+            list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+        }
+        localHr = list->Close();
+        if (FAILED(localHr)) {
+            submitError = "Could not close a GPU RLFN barrier list: " + FormatHResult(localHr);
+            return false;
+        }
+        ID3D12CommandList* lists[] = { list.get() };
+        m_d3d12Queue->ExecuteCommandLists(1, lists);
+        inFlightAllocators.push_back(std::move(allocator));
+        inFlightLists.push_back(std::move(list));
+        return true;
+    };
+
+    const auto createAndSubmit = [this, &inFlightAllocators, &inFlightLists](
         ID3D12PipelineState* pso,
         const D3D12_GPU_DESCRIPTOR_HANDLE& srvHandle,
         const D3D12_GPU_DESCRIPTOR_HANDLE& uavHandle,
@@ -1320,6 +1356,8 @@ bool RlfnRuntime::RunGpuInterop(
         }
         ID3D12CommandList* lists[] = { list.get() };
         m_d3d12Queue->ExecuteCommandLists(1, lists);
+        inFlightAllocators.push_back(std::move(allocator));
+        inFlightLists.push_back(std::move(list));
         return true;
     };
 
@@ -1331,7 +1369,6 @@ bool RlfnRuntime::RunGpuInterop(
         return handle;
     };
 
-    const uint64_t inputBytes = static_cast<uint64_t>(width) * height * 3ull * sizeof(float);
     D3D12_RESOURCE_BARRIER inputBarriers[2]{};
     inputBarriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     inputBarriers[0].Transition.pResource = m_gpuSharedInputTexture.get();
@@ -1361,9 +1398,7 @@ bool RlfnRuntime::RunGpuInterop(
     inputToCommon[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     inputToCommon[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
     inputToCommon[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    if (!createAndSubmit(
-            m_gpuRgbaToTensorPso.get(), gpuAt(0), gpuAt(1), inputConstants,
-            1u, 1u, { inputToCommon[0], inputToCommon[1] }, error)) {
+    if (!submitBarriers({ inputToCommon[0], inputToCommon[1] }, error)) {
         return false;
     }
 
@@ -1404,9 +1439,7 @@ bool RlfnRuntime::RunGpuInterop(
     outputToCommon[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     outputToCommon[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
     outputToCommon[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    if (!createAndSubmit(
-            m_gpuTensorToRgbaPso.get(), gpuAt(2), gpuAt(3), outputConstants,
-            1u, 1u, { outputToCommon[0], outputToCommon[1] }, error)) {
+    if (!submitBarriers({ outputToCommon[0], outputToCommon[1] }, error)) {
         return false;
     }
 
@@ -1438,7 +1471,9 @@ bool RlfnRuntime::RunGpuInterop(
         return false;
     }
 
-    (void)inputBytes;
+    // Keep allocators and command lists alive until the queue has completed all work.
+    inFlightLists.clear();
+    inFlightAllocators.clear();
     return true;
 #endif
 }
