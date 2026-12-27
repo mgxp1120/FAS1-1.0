@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "DynamicResolution.h"
 #include "WindowEnumerator.h"
 #include "D3D11Context.h"
 #include "OutputWindow.h"
@@ -420,7 +421,35 @@ bool RunRlfnFreshnessSelfTest() {
 
     const bool pixelConversionCorrect = RunRlfnPixelConversionSelfTest();
 
-    if (!pixelConversionCorrect || !freshFrameAccepted || !expiredFrameRejected ||
+    ars1::DynamicResolutionConfig dynamicConfig{};
+    ars1::DynamicResolutionController dynamicController;
+    const auto controlStart = std::chrono::steady_clock::now();
+    const bool dynamicControllerConfigured = dynamicController.Configure(
+        dynamicConfig, 700u, controlStart);
+    const uint32_t firstLowSample = dynamicController.Observe(
+        50.0, controlStart + std::chrono::seconds(1));
+    const uint32_t confirmedLowSample = dynamicController.Observe(
+        50.0, controlStart + std::chrono::seconds(2));
+    const bool downscaleHysteresisCorrect =
+        dynamicControllerConfigured && firstLowSample == 700u &&
+        confirmedLowSample == 650u;
+    dynamicController.Commit(650u, controlStart + std::chrono::seconds(2));
+    uint32_t upscaleCandidate = dynamicController.GetCurrentScalePermille();
+    for (uint32_t sample = 1; sample <= 5u; ++sample) {
+        upscaleCandidate = dynamicController.Observe(
+            70.0, controlStart + std::chrono::seconds(2u + sample));
+    }
+    const bool upscaleHysteresisCorrect = upscaleCandidate == 700u;
+    const uint32_t lowResolutionWidth = 0;
+    uint32_t scaledWidth = lowResolutionWidth;
+    uint32_t scaledHeight = 0;
+    const bool dynamicSizeCorrect =
+        ars1::ComputeDynamicResolutionSize(1920u, 1080u, 400u, scaledWidth, scaledHeight) &&
+        scaledWidth == 768u && scaledHeight == 432u;
+
+    if (!pixelConversionCorrect || !downscaleHysteresisCorrect ||
+        !upscaleHysteresisCorrect || !dynamicSizeCorrect ||
+        !freshFrameAccepted || !expiredFrameRejected ||
         !missingTimestampRejected || !futureTimestampRejected ||
         !fullCaptureRegionAccepted || !offsetClientRegionAccepted ||
         !clippedCaptureRegionRejected || !invalidCaptureRegionRejected ||
@@ -428,10 +457,10 @@ bool RunRlfnFreshnessSelfTest() {
         !missingCaptureTimestampIgnored || !futureCaptureTimestampIgnored ||
         !zeroWatchdogLimitIgnored ||
         !adaptiveSizesCorrect) {
-        ars1::LogError("RLFN freshness, WGC watchdog/copy-bounds, or adaptive-sizing selftest failed.");
+        ars1::LogError("RLFN freshness/WGC checks, adaptive sizing, or dynamic-resolution controller selftest failed.");
         return false;
     }
-    ars1::LogInfo("RLFN freshness, WGC watchdog/copy-bounds and adaptive-sizing selftests: PASS.");
+    ars1::LogInfo("RLFN freshness, WGC watchdog/copy-bounds, adaptive sizing and dynamic-resolution hysteresis selftests: PASS.");
     return true;
 }
 
@@ -919,6 +948,97 @@ void ResizeClient(HWND hwnd, int width, int height) {
         width + (wr.right - wr.left - cr.right), height + (wr.bottom - wr.top - cr.bottom),
         SWP_NOMOVE | SWP_NOZORDER);
     ::Sleep(500);
+}
+
+bool ResizeTargetClientWindow(
+    HWND hwnd,
+    uint32_t clientWidth,
+    uint32_t clientHeight,
+    std::string& error) {
+    error.clear();
+    if (!hwnd || !::IsWindow(hwnd) || clientWidth < 320u || clientHeight < 200u) {
+        error = "Dynamic resolution received an invalid game window or client size.";
+        return false;
+    }
+    if (::IsIconic(hwnd)) {
+        error = "Dynamic resolution is paused while the game window is minimized.";
+        return false;
+    }
+    if (::IsZoomed(hwnd)) {
+        error = "Dynamic resolution requires a normal resizable window, not a maximized window.";
+        return false;
+    }
+
+    RECT client{};
+    RECT windowRect{};
+    if (!::GetClientRect(hwnd, &client) || !::GetWindowRect(hwnd, &windowRect)) {
+        error = "Could not query the game window before resizing.";
+        return false;
+    }
+    if (client.right - client.left == static_cast<LONG>(clientWidth) &&
+        client.bottom - client.top == static_cast<LONG>(clientHeight)) {
+        return true;
+    }
+
+    const DWORD style = static_cast<DWORD>(::GetWindowLongPtrW(hwnd, GWL_STYLE));
+    const DWORD exStyle = static_cast<DWORD>(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    RECT frame{ 0, 0, static_cast<LONG>(clientWidth), static_cast<LONG>(clientHeight) };
+    const BOOL hasMenu = ::GetMenu(hwnd) != nullptr;
+
+    HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    using AdjustWindowRectExForDpiFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    const auto getDpi = user32
+        ? reinterpret_cast<GetDpiForWindowFn>(::GetProcAddress(user32, "GetDpiForWindow"))
+        : nullptr;
+    const auto adjustForDpi = user32
+        ? reinterpret_cast<AdjustWindowRectExForDpiFn>(
+            ::GetProcAddress(user32, "AdjustWindowRectExForDpi"))
+        : nullptr;
+    BOOL adjusted = FALSE;
+    if (getDpi && adjustForDpi) {
+        const UINT dpi = getDpi(hwnd);
+        if (dpi != 0) adjusted = adjustForDpi(&frame, style, hasMenu, exStyle, dpi);
+    }
+    if (!adjusted) adjusted = ::AdjustWindowRectEx(&frame, style, hasMenu, exStyle);
+    if (!adjusted) {
+        error = "Could not calculate the game window frame for the requested client size.";
+        return false;
+    }
+
+    const int outerWidth = frame.right - frame.left;
+    const int outerHeight = frame.bottom - frame.top;
+    HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO monitorInfo{};
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    if (!monitor || !::GetMonitorInfoW(monitor, &monitorInfo)) {
+        error = "Could not identify the monitor for dynamic game resizing.";
+        return false;
+    }
+    const RECT work = monitorInfo.rcWork;
+    const int workWidth = work.right - work.left;
+    const int workHeight = work.bottom - work.top;
+    const int maxX = std::max(work.left, work.right - outerWidth);
+    const int maxY = std::max(work.top, work.bottom - outerHeight);
+    const int x = std::clamp(windowRect.left, work.left, maxX);
+    const int y = std::clamp(windowRect.top, work.top, maxY);
+
+    if (!::SetWindowPos(
+            hwnd, nullptr, x, y, outerWidth, outerHeight,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
+        error = "SetWindowPos failed while changing the game resolution: " +
+            ars1::FormatHResult(HRESULT_FROM_WIN32(::GetLastError()));
+        return false;
+    }
+
+    RECT resizedClient{};
+    if (!::GetClientRect(hwnd, &resizedClient) ||
+        resizedClient.right - resizedClient.left != static_cast<LONG>(clientWidth) ||
+        resizedClient.bottom - resizedClient.top != static_cast<LONG>(clientHeight)) {
+        error = "The game did not accept the requested client resolution.";
+        return false;
+    }
+    return true;
 }
 
 int Ask(const char* question, int max, int def) {
