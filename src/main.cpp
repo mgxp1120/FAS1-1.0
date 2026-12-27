@@ -90,6 +90,9 @@ void PrintUsage() {
         << "  ARS1.exe --window <index|text>       Capture window by index or title substring\n"
         << "  ARS1.exe --mode quality|performance|rlfn|rlfn-x4  RLFN requires --experimental-rlfn\n"
         << "  ARS1.exe --profile-scale <500..1500> RLFN profile input scale in permille\n"
+        << "  ARS1.exe --dynamic-resolution       Adapt game window resolution to captured FPS\n"
+        << "  ARS1.exe --target-fps <20..240>     Dynamic-resolution FPS target (default 60)\n"
+        << "  ARS1.exe --min-scale <300..900>     Minimum game resolution scale (default 400)\n"
         << "  ARS1.exe --sharpness <0.0..2.0>      RCAS sharpness in stops (0.0 = max, default 0.25)\n"
         << "  ARS1.exe --stretch                   Fill the screen (default keeps aspect ratio)\n"
         << "  ARS1.exe --resize <WxH>              Resize the game window before upscaling\n"
@@ -1099,6 +1102,24 @@ int main(int argc, char** argv) {
             d3dInteropSelfTest = true;
         } else if (std::strcmp(arg, "--experimental-rlfn") == 0) {
             allowExperimentalRlfn = true;
+        } else if (std::strcmp(arg, "--dynamic-resolution") == 0) {
+            config.dynamicResolutionEnabled = true;
+        } else if (std::strcmp(arg, "--target-fps") == 0 && i + 1 < argc) {
+            char* endPtr = nullptr;
+            const unsigned long value = std::strtoul(argv[++i], &endPtr, 10);
+            if (!endPtr || *endPtr != '\\0' || value < 20ul || value > 240ul) {
+                ars1::LogError("Invalid --target-fps value (expected 20..240).");
+                return 1;
+            }
+            config.dynamicResolutionTargetFps = static_cast<uint32_t>(value);
+        } else if (std::strcmp(arg, "--min-scale") == 0 && i + 1 < argc) {
+            char* endPtr = nullptr;
+            const unsigned long value = std::strtoul(argv[++i], &endPtr, 10);
+            if (!endPtr || *endPtr != '\\0' || value < 300ul || value > 900ul) {
+                ars1::LogError("Invalid --min-scale value (expected 300..900 permille).");
+                return 1;
+            }
+            config.dynamicResolutionMinScalePermille = static_cast<uint32_t>(value);
         } else if (std::strcmp(arg, "--rlfn-selftest") == 0 && i + 1 < argc) {
             rlfnSelfTestModel = ars1::ToWide(argv[++i]);
         } else if (std::strcmp(arg, "--rlfn-benchmark") == 0 && i + 1 < argc) {
