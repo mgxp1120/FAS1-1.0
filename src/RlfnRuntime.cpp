@@ -152,9 +152,9 @@ bool ConvertRlfnNchwToRgba8(
         const __m128i b8 = _mm_packus_epi16(_mm_packs_epi32(b32, zeroI), zeroI);
         const __m128i rg = _mm_unpacklo_epi8(r8, g8);
         const __m128i ba = _mm_unpacklo_epi8(b8, alpha);
-        const __m128i firstPair = _mm_unpacklo_epi16(rg, ba);
-        const __m128i secondPair = _mm_unpackhi_epi16(rg, ba);
-        const __m128i rgba = _mm_unpacklo_epi64(firstPair, secondPair);
+        // The low four 16-bit lanes of each packed channel already contain
+        // all four pixels. One unpack interleaves RG and BA into RGBA0..3.
+        const __m128i rgba = _mm_unpacklo_epi16(rg, ba);
         _mm_storeu_si128(
             reinterpret_cast<__m128i*>(output.data() + i * 4u), rgba);
     }
