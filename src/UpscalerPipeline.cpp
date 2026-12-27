@@ -160,6 +160,31 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
     return true;
 }
 
+uint32_t ComputeNextRlfnAdaptiveScale(
+    uint32_t currentScalePermille,
+    double workerMs) noexcept {
+    if (!std::isfinite(workerMs) || workerMs < 0.0) {
+        return currentScalePermille;
+    }
+
+    // A ~900 ms inference is already far too slow to refresh often. Reduce
+    // model input area in controlled steps instead of immediately disabling
+    // RLFN. This is a quality/performance trade-off, not a frame-generation
+    // mechanism and not a promise of real-time inference.
+    constexpr double kSlowInferenceThresholdMs = 900.0;
+    if (workerMs < kSlowInferenceThresholdMs) {
+        return currentScalePermille;
+    }
+
+    if (currentScalePermille > 667u) {
+        return 667u;
+    }
+    if (currentScalePermille > 500u) {
+        return 500u;
+    }
+    return 500u;
+}
+
 RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t targetWidth,
     uint32_t targetHeight,
@@ -534,13 +559,34 @@ bool UpscalerPipeline::RunRlfnInference(
             return m_hasRlfnOutput;
         }
         m_rlfnConsecutiveFailures = 0;
-        // A device too slow for this model would stall the game whenever the
-        // image resumes moving: give up after three very slow results.
-        m_rlfnSlowResults = workerMs > kRlfnSlowInferenceMs ? m_rlfnSlowResults + 1u : 0u;
-        if (m_rlfnSlowResults >= 3u) {
-            m_rlfnDisabledForSession = true;
-            LogInfo("RLFN disabled for this session: inference is too slow on this GPU. Using FSR1.");
-            return false;
+
+        // Adapt the model input before considering a hard fallback. The x2
+        // model can move from 960x540 to 640x360 and then 480x270 for a 1080p
+        // target; x4 follows the same relative steps. Re-queue the same stable
+        // source at the new size so the adaptation does not wait for another
+        // capture event.
+        const uint32_t nextAdaptiveScale = ComputeNextRlfnAdaptiveScale(
+            m_rlfnAdaptiveInputScalePermille, workerMs);
+        if (nextAdaptiveScale != m_rlfnAdaptiveInputScalePermille) {
+            const uint32_t previousScale = m_rlfnAdaptiveInputScalePermille;
+            m_rlfnAdaptiveInputScalePermille = nextAdaptiveScale;
+            m_rlfnSlowResults = 0;
+            m_rlfnQueuedSource = UINT64_MAX;
+            LogInfo("RLFN adaptive input quality reduced from " +
+                std::to_string(previousScale / 10u) + "% to " +
+                std::to_string(nextAdaptiveScale / 10u) +
+                "% after " + std::to_string(workerMs) +
+                " ms worker time. Output quality may decrease while inference gets lighter.");
+        } else {
+            // Only disable after the minimum input size has already been
+            // reached and the worker remains exceptionally slow.
+            m_rlfnSlowResults = workerMs > kRlfnSlowInferenceMs
+                ? m_rlfnSlowResults + 1u : 0u;
+            if (m_rlfnSlowResults >= 3u) {
+                m_rlfnDisabledForSession = true;
+                LogInfo("RLFN disabled for this session: inference remains too slow at minimum input size. Using FSR1.");
+                return false;
+            }
         }
         // The picture changed while the model was running: drop the result
         // without paying for the upload.
