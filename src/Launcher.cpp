@@ -34,6 +34,7 @@ std::vector<ars1::WindowInfo> g_windows;
 PROCESS_INFORMATION g_process{};
 HANDLE g_stopEvent = nullptr;
 std::wstring g_stopEventName;
+bool g_requestedRlfn = false;
 
 std::wstring Quote(const std::wstring& value) {
     std::wstring out = L"\"";
@@ -86,7 +87,7 @@ void UpdateButtons() {
     ::EnableWindow(g_stopButton, running);
 }
 
-void StopEngine() {
+void StopEngine(bool userRequested = true) {
     if (!g_process.hProcess) return;
     if (g_stopEvent) ::SetEvent(g_stopEvent);
     const DWORD wait = ::WaitForSingleObject(g_process.hProcess, 2500);
@@ -98,13 +99,16 @@ void StopEngine() {
     ::CloseHandle(g_process.hThread);
     ::CloseHandle(g_process.hProcess);
     g_process = {};
+    g_requestedRlfn = false;
     if (g_stopEvent) {
         ::CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
     ::ShowWindow(g_window, SW_SHOW);
     ::SetForegroundWindow(g_window);
-    SetStatus(L"Upscaling encerrado.");
+    SetStatus(userRequested
+        ? L"Upscaling encerrado."
+        : L"Motor finalizado. Consulte ARS1.log se isso foi inesperado.");
     UpdateButtons();
 }
 
@@ -139,6 +143,41 @@ void StartEngine() {
         return;
     }
 
+    const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
+    if (mode == 2 || mode == 3) {
+        const wchar_t* modelName = mode == 2
+            ? L"rlfn_s_x2.onnx"
+            : L"rlfn_ntire_x4.onnx";
+        const std::wstring modelPath = dir + L"\\models\\" + modelName;
+        const std::wstring runtimePath = dir + L"\\onnxruntime.dll";
+        const std::wstring directMlPath = dir + L"\\DirectML.dll";
+        const auto isRegularFile = [](const std::wstring& path) {
+            const DWORD attributes = ::GetFileAttributesW(path.c_str());
+            return attributes != INVALID_FILE_ATTRIBUTES &&
+                (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+        };
+        if (!isRegularFile(modelPath)) {
+            SetStatus(L"Modelo RLFN não encontrado. Verifique a pasta models.");
+            return;
+        }
+        if (!isRegularFile(runtimePath) || !isRegularFile(directMlPath)) {
+            SetStatus(L"Dependências ONNX Runtime/DirectML ausentes. Reextraia o pacote completo do FAS1.");
+            return;
+        }
+    }
+    if (mode == 2 || mode == 3) {
+        const wchar_t* warning = mode == 2
+            ? L"RLFN-S x2 é experimental e usa DirectML. Foi escolhido para preservar mais detalhes em escalas como 720p para 1080p; o desempenho ainda precisa ser medido na GPU física.\n\nDeseja iniciar o teste?"
+            : L"RLFN NTIRE x4 é experimental e usa DirectML. Ele é mais adequado a escalas de ampliação maiores e pode ser pesado.\n\nDeseja iniciar o teste?";
+        const int answer = ::MessageBoxW(
+            g_window, warning, L"FAS1 - RLFN experimental",
+            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
+        if (answer != IDYES) {
+            SetStatus(L"Teste RLFN cancelado.");
+            return;
+        }
+    }
+
     const DWORD launcherPid = ::GetCurrentProcessId();
     g_stopEventName = L"Local\\FAS1_Stop_" + std::to_wstring(launcherPid);
     g_stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, g_stopEventName.c_str());
@@ -147,8 +186,8 @@ void StartEngine() {
         return;
     }
 
-    const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
-    const wchar_t* modeArg = (mode == 1) ? L"performance" : L"quality";
+    const wchar_t* modeArg = (mode == 2) ? L"rlfn" : (mode == 3) ? L"rlfn-x4" :
+        (mode == 1) ? L"performance" : L"quality";
     std::wostringstream sharpnessArg;
     sharpnessArg << std::fixed << std::setprecision(2) << sharpness;
 
@@ -156,6 +195,9 @@ void StartEngine() {
         std::to_wstring(reinterpret_cast<uintptr_t>(g_windows[index].hwnd)) + L" --mode " + modeArg +
         L" --sharpness " + sharpnessArg.str() +
         L" --stop-event " + Quote(g_stopEventName);
+    if (mode == 2 || mode == 3) {
+        command += L" --experimental-rlfn";
+    }
     if (::SendMessageW(g_aspectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED)
         command += L" --keep-aspect";
     else
@@ -176,7 +218,11 @@ void StartEngine() {
         return;
     }
 
-    SetStatus(L"Inicializando captura e upscaling...");
+    g_requestedRlfn = (mode == 2 || mode == 3);
+    SetStatus(mode == 2
+        ? L"Inicializando RLFN-S x2 experimental (DirectML)..."
+        : mode == 3 ? L"Inicializando RLFN x4 experimental (DirectML)..."
+        : L"Inicializando captura e upscaling...");
     UpdateButtons();
 }
 
@@ -201,34 +247,37 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         addLabel(24, 58, 420, L"Janela do jogo");
         g_windowCombo = ::CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             CBS_DROPDOWNLIST | WS_VSCROLL, 24, 82, 472, 220, hwnd,
-            reinterpret_cast<HMENU>(ID_WINDOW), nullptr, nullptr);
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_WINDOW)), nullptr, nullptr);
         ::SendMessageW(g_windowCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         addButton(ID_REFRESH, 384, 48, 112, L"Atualizar lista");
 
         addLabel(24, 126, 210, L"Modo de upscaling");
         g_modeCombo = ::CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             CBS_DROPDOWNLIST, 24, 150, 220, 120, hwnd,
-            reinterpret_cast<HMENU>(ID_MODE), nullptr, nullptr);
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MODE)), nullptr, nullptr);
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Quality (FSR 1)"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Performance (Bilinear)"));
+        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN-S x2) - experimental"));
+        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AI Super Resolution (RLFN x4) - experimental"));
         ::SendMessageW(g_modeCombo, CB_SETCURSEL, 0, 0);
         ::SendMessageW(g_modeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         addLabel(270, 126, 210, L"Nitidez RCAS (0 a 2)");
+        addLabel(24, 226, 472, L"RLFN x2 preserva mais detalhes em 720p -> 1080p; ambos são experimentais.");
         g_sharpnessEdit = ::CreateWindowW(L"EDIT", L"0.40", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             WS_BORDER | ES_AUTOHSCROLL, 270, 150, 100, 26, hwnd,
-            reinterpret_cast<HMENU>(ID_SHARPNESS), nullptr, nullptr);
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SHARPNESS)), nullptr, nullptr);
         ::SendMessageW(g_sharpnessEdit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         g_aspectCheck = ::CreateWindowW(L"BUTTON", L"Preservar proporção (barras pretas)",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 24, 194, 300, 24,
-            hwnd, reinterpret_cast<HMENU>(ID_ASPECT), nullptr, nullptr);
+            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_ASPECT)), nullptr, nullptr);
         ::SendMessageW(g_aspectCheck, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
-        g_startButton = addButton(ID_START, 24, 244, 150, L"Iniciar upscaling");
-        g_stopButton = addButton(ID_STOP, 184, 244, 110, L"Parar");
+        g_startButton = addButton(ID_START, 24, 264, 150, L"Iniciar upscaling");
+        g_stopButton = addButton(ID_STOP, 184, 264, 110, L"Parar");
         g_status = ::CreateWindowW(L"STATIC", L"Carregando janelas...",
-            WS_CHILD | WS_VISIBLE, 24, 294, 472, 42, hwnd, reinterpret_cast<HMENU>(ID_STATUS), nullptr, nullptr);
+            WS_CHILD | WS_VISIBLE, 24, 314, 472, 42, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STATUS)), nullptr, nullptr);
         ::SendMessageW(g_status, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         ::SendMessageW(g_aspectCheck, BM_SETCHECK, BST_CHECKED, 0);
         RefreshWindows();
@@ -243,9 +292,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_TIMER:
-        if (IsRunning()) SetStatus(L"Upscaling ativo. Use Parar para encerrar.");
+        if (IsRunning()) {
+            SetStatus(g_requestedRlfn
+                ? L"RLFN experimental ativo. Se houver fallback, consulte ARS1.log."
+                : L"Upscaling ativo. Use Parar para encerrar.");
+        }
         else if (g_process.hProcess) {
-            StopEngine();
+            StopEngine(false);
         }
         UpdateButtons();
         return 0;
@@ -273,7 +326,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     g_window = ::CreateWindowExW(0, wc.lpszClassName, L"FAS1 - Upscaling",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 540, 400, nullptr, nullptr, instance, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, 540, 430, nullptr, nullptr, instance, nullptr);
     if (!g_window) return 1;
     ::SetTimer(g_window, 1, 750, nullptr);
     ::ShowWindow(g_window, show);

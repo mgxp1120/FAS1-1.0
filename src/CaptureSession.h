@@ -8,6 +8,7 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <atomic>
 #include <cstdint>
+#include <chrono>
 
 namespace ars1 {
 
@@ -45,6 +46,8 @@ public:
     // Returns false if no new frame is ready.
     bool HasImage() const { return m_fallbackCopySrv != nullptr; }
     bool TryAcquireFrame(CapturedFrame& outFrame);
+    // Recreate the capture frame pool if a foreground target stops delivering frames.
+    bool RecoverIfStalled(std::chrono::milliseconds timeout);
     void ReleaseFrame(CapturedFrame& frame);
 
     bool IsRunning() const { return m_running.load(std::memory_order_acquire); }
@@ -85,6 +88,7 @@ private:
 
     std::atomic<bool> m_running{ false };
     std::atomic<bool> m_targetClosed{ false };
+    std::chrono::steady_clock::time_point m_lastFrameAcquired{};
 };
 
 } // namespace ars1

@@ -2,11 +2,29 @@
 
 #include "Common.h"
 #include "GpuTimer.h"
+#include "RlfnRuntime.h"
 #include <d3d11.h>
 #include <winrt/base.h>
 #include <cstdint>
+#include <array>
+#include <chrono>
+#include <string>
+#include <vector>
 
 namespace ars1 {
+
+struct RlfnInputDimensions {
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// Computes even, bounded model input dimensions from the final presentation
+// size, model scale and adaptive input-quality ratio (1000 = 100%).
+RlfnInputDimensions ComputeRlfnInputDimensions(
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t modelScale,
+    uint32_t scalePermille) noexcept;
 
 // Extension point prepared for future upscaling backends (Stage 2: FSR 1 & Bilinear+RCAS;
 // future: AI upscaler backend) without changing CaptureSession, OutputWindow, or main loop.
@@ -32,6 +50,11 @@ public:
 
 class UpscalerPipeline {
 public:
+    static bool IsSourceFrameFresh(
+        std::chrono::steady_clock::time_point capturedAt,
+        std::chrono::steady_clock::time_point now,
+        std::chrono::milliseconds maxAge) noexcept;
+
     UpscalerPipeline() = default;
     ~UpscalerPipeline();
 
@@ -39,6 +62,11 @@ public:
     UpscalerPipeline& operator=(const UpscalerPipeline&) = delete;
 
     bool Initialize(ID3D11Device* device, ID3D11SamplerState* linearClampSampler);
+    bool InitializeRlfn(
+        const std::wstring& modelPath,
+        RlfnExecutionProvider provider,
+        std::chrono::milliseconds maxSourceFrameAge = std::chrono::milliseconds(1000));
+    double GetRlfnOutputAgeMs() const noexcept;
     void Shutdown();
 
     bool RenderFrame(
@@ -70,6 +98,18 @@ private:
         ID3D11UnorderedAccessView* outputUav,
         uint32_t dstWidth,
         uint32_t dstHeight);
+    bool RunRlfnInference(
+        ID3D11DeviceContext* context,
+        ID3D11ShaderResourceView* inputSrv,
+        uint32_t srcWidth,
+        uint32_t srcHeight,
+        uint32_t targetWidth,
+        uint32_t targetHeight,
+        double& workerMs,
+        double& readbackMs,
+        double& uploadMs,
+        bool& outputUpdated,
+        std::string& error);
     bool RunRcasPass(
         ID3D11DeviceContext* context,
         ID3D11ShaderResourceView* inputSrv,
@@ -106,6 +146,42 @@ private:
 
     uint32_t m_workingWidth = 0;
     uint32_t m_workingHeight = 0;
+
+    struct RlfnReadbackSlot {
+        winrt::com_ptr<ID3D11Texture2D> stagingTexture;
+        winrt::com_ptr<ID3D11Query> completionQuery;
+        bool pending = false;
+        uint64_t sequence = 0;
+        std::chrono::steady_clock::time_point capturedAt{};
+    };
+
+    // RLFN uses a small asynchronous readback ring. Event queries prevent the
+    // render thread from blocking on Map while the GPU is still producing data.
+    RlfnRuntime m_rlfnRuntime;
+    RlfnWorker m_rlfnWorker;
+    winrt::com_ptr<ID3D11Texture2D> m_rlfnInputTex;
+    winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnInputSrv;
+    winrt::com_ptr<ID3D11UnorderedAccessView> m_rlfnInputUav;
+    std::array<RlfnReadbackSlot, 2> m_rlfnReadbackSlots;
+    uint64_t m_rlfnReadbackSequence = 0;
+    winrt::com_ptr<ID3D11Texture2D> m_rlfnOutputTex;
+    winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnOutputSrv;
+    uint32_t m_rlfnInputWidth = 0;
+    uint32_t m_rlfnInputHeight = 0;
+    uint32_t m_rlfnOutputWidth = 0;
+    uint32_t m_rlfnOutputHeight = 0;
+    bool m_hasRlfnOutput = false;
+    std::chrono::steady_clock::time_point m_rlfnOutputTimestamp{};
+    std::chrono::milliseconds m_rlfnMaxSourceFrameAge{ 1000 };
+    bool m_rlfnStaleFallbackLogged = false;
+    uint32_t m_rlfnConsecutiveFailures = 0;
+    uint64_t m_rlfnStaleResultsDropped = 0;
+    // Reduce model input dimensions after stale results to trade detail for
+    // latency on slower GPUs. 1000=full input, 667=two-thirds, 500=half.
+    uint32_t m_rlfnAdaptiveInputScalePermille = 1000;
+    bool m_rlfnDisabledForSession = false;
+    std::vector<float> m_rlfnInput;
+    std::vector<uint8_t> m_rlfnRgba;
 
     // GPU timestamp timer (non-blocking 3-frame ring)
     GpuTimer m_gpuTimer;

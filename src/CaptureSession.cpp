@@ -47,6 +47,7 @@ bool CaptureSession::Start(
     }
 
     m_targetHwnd = targetHwnd;
+    m_lastFrameAcquired = std::chrono::steady_clock::now();
     m_d3dDevice = d3dDevice;
     m_d3dContext = d3dContext;
     m_winrtDevice = winrtDevice;
@@ -184,6 +185,7 @@ void CaptureSession::Stop() {
     m_d3dDevice = nullptr;
     m_targetHwnd = nullptr;
     m_lastContentSize = { 0, 0 };
+    m_lastFrameAcquired = {};
 }
 
 ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
@@ -265,6 +267,7 @@ bool CaptureSession::TryAcquireFrame(CapturedFrame& outFrame) {
         if (contentSize.Width != m_lastContentSize.Width ||
             contentSize.Height != m_lastContentSize.Height) {
             m_lastContentSize = contentSize;
+            m_lastFrameAcquired = std::chrono::steady_clock::now();
             frame.Close();
             ResetTextureCache();
             m_framePool.Recreate(
@@ -309,10 +312,42 @@ bool CaptureSession::TryAcquireFrame(CapturedFrame& outFrame) {
         outFrame.srv = srv;
         outFrame.width = w;
         outFrame.height = h;
+        m_lastFrameAcquired = std::chrono::steady_clock::now();
         return true;
     } catch (const winrt::hresult_error& ex) {
         LogError("WinRT exception in TryAcquireFrame: " +
                  FormatHResult(ex.code().value) + " - " + ToUtf8(ex.message()));
+        return false;
+    }
+}
+
+bool CaptureSession::RecoverIfStalled(std::chrono::milliseconds timeout) {
+    if (!m_running.load(std::memory_order_acquire) || !m_framePool ||
+        !m_targetHwnd || !::IsWindow(m_targetHwnd) || ::IsIconic(m_targetHwnd)) {
+        return false;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (m_lastFrameAcquired.time_since_epoch().count() == 0 ||
+        now - m_lastFrameAcquired < timeout) {
+        return false;
+    }
+
+    try {
+        // A frame-pool recreation resets queued frames and asks WGC to resume
+        // delivery without tearing down the output window or D3D11 device.
+        m_framePool.Recreate(
+            m_winrtDevice,
+            winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            kCaptureBufferCount,
+            m_lastContentSize);
+        m_lastFrameAcquired = now; // throttle recovery attempts if the driver remains stalled
+        LogInfo("Capture watchdog: no fresh game frame; recreated the Windows Graphics Capture frame pool.");
+        return true;
+    } catch (const winrt::hresult_error& ex) {
+        m_lastFrameAcquired = now;
+        LogError("Capture watchdog could not recreate the frame pool: " +
+            FormatHResult(ex.code().value) + " - " + ToUtf8(ex.message()));
         return false;
     }
 }
