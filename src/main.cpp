@@ -94,7 +94,7 @@ void PrintUsage() {
         << "  ARS1.exe --no-cursor                 Disable cursor capture\n"
         << "  ARS1.exe --stop-event <name>         Named event used by the FAS1 launcher\n"
         << "Hotkeys while running:\n"
-        << "  Ctrl+Shift+S                         Stop upscaling and exit\n"
+        << "  Ctrl+Alt+S                           Stop upscaling and return to launcher\n"
         << "  Ctrl+Shift+O                         Toggle overlay flag (UI arrives in Stage 4)\n";
 }
 
@@ -908,6 +908,8 @@ int main(int argc, char** argv) {
             config.keepAspectRatio = false;
         } else if (std::strcmp(arg, "--vsync") == 0) {
             config.useVSync = true;
+        } else if (std::strcmp(arg, "--no-vsync") == 0) {
+            config.useVSync = false;
         } else if (std::strcmp(arg, "--no-cursor") == 0) {
             config.captureCursor = false;
         } else if (std::strcmp(arg, "--mode") == 0 && i + 1 < argc) {
@@ -1265,13 +1267,15 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const bool stopHotkeyOk = ::RegisterHotKey(
+    // The GUI launcher owns Ctrl+Alt+S when it provides a named stop event.
+    // Standalone ARS1 sessions register the hotkey themselves.
+    const bool stopHotkeyOk = stopEventName.empty() && ::RegisterHotKey(
         nullptr, ars1::kHotkeyStopId, ars1::kHotkeyStopMods, ars1::kHotkeyStopKey) != FALSE;
     const bool overlayHotkeyOk = ::RegisterHotKey(
         nullptr, ars1::kHotkeyOverlayId, ars1::kHotkeyOverlayMods, ars1::kHotkeyOverlayKey) != FALSE;
 
     if (!stopHotkeyOk) {
-        ars1::LogInfo("Warning: Could not register hotkey Ctrl+Shift+S (already in use). Use Ctrl+C.");
+        ars1::LogInfo("Warning: Could not register hotkey Ctrl+Alt+S (already in use). Use Ctrl+C.");
     }
     if (!overlayHotkeyOk) {
         ars1::LogInfo("Warning: Could not register hotkey Ctrl+Shift+O (already in use).");
@@ -1288,7 +1292,7 @@ int main(int argc, char** argv) {
         ", sharpness=" + std::to_string(config.sharpnessStops) +
         ", tearing=" + (d3d.IsTearingSupported() ? "yes" : "no") +
         ").");
-    ars1::LogInfo(">>> Press Ctrl+Shift+S at any time to STOP upscaling and exit. <<<");
+    ars1::LogInfo(">>> Press Ctrl+Alt+S at any time to STOP upscaling and return to the launcher. <<<");
 
     HANDLE waitHandles[1] = { capture.GetFrameEvent() };
     auto fpsWindowStart = std::chrono::steady_clock::now();
@@ -1335,7 +1339,7 @@ int main(int argc, char** argv) {
             }
             if (msg.message == WM_HOTKEY) {
                 if (msg.wParam == ars1::kHotkeyStopId) {
-                    ars1::LogInfo("Stop hotkey pressed (Ctrl+Shift+S).");
+                    ars1::LogInfo("Stop hotkey pressed (Ctrl+Alt+S).");
                     g_stopRequested.store(true, std::memory_order_release);
                     break;
                 }
