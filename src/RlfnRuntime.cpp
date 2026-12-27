@@ -947,12 +947,16 @@ bool RlfnRuntime::ConfigureGpuInterop(
     if (inputDesc.Width != width || inputDesc.Height != height ||
         inputDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
         inputDesc.SampleDesc.Count != 1 ||
-        (inputDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) == 0 ||
+        (inputDesc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
+            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) !=
+            (D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) ||
         outputDesc.Width != outputWidth64 || outputDesc.Height != outputHeight64 ||
         outputDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
         outputDesc.SampleDesc.Count != 1 ||
-        (outputDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) == 0) {
-        error = "GPU interop textures must be shared NT-handle RGBA8 textures with exact model dimensions.";
+        (outputDesc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
+            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) !=
+            (D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) {
+        error = "GPU interop textures must use NT handles and keyed-mutex shared-resource flags, with exact RGBA8 model dimensions.";
         return false;
     }
 
