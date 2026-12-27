@@ -43,6 +43,9 @@ struct CapturedFrame {
     ID3D11ShaderResourceView* srv = nullptr;
     uint32_t width = 0;
     uint32_t height = 0;
+    // Monotonic timestamp taken immediately after WGC frame acquisition.
+    // It remains attached to this image through async inference/presentation.
+    std::chrono::steady_clock::time_point capturedAt{};
 
     explicit operator bool() const { return srv != nullptr && width > 0 && height > 0; }
 };
