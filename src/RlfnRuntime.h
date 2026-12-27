@@ -117,6 +117,9 @@ private:
     winrt::com_ptr<IDMLDevice> m_dmlDevice;
     HMODULE m_dmlModule = nullptr;
     const void* m_dmlApi = nullptr;
+    void* m_gpuInputDmlAllocation = nullptr;
+    void* m_gpuOutputDmlAllocation = nullptr;
+    void ReleaseGpuDmlAllocations() noexcept;
 
     // Reusable GPU-resident conversion bridge. D3D11 owns the shared RGBA8
     // textures/fence; D3D12 owns planar NCHW buffers and runs DirectML.
