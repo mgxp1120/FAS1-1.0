@@ -3,6 +3,7 @@
 #include "Common.h"
 
 #include <psapi.h>
+#include <pdhmsg.h>
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
