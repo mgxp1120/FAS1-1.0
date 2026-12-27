@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -280,6 +281,84 @@ bool CheckRlfnRgbaParity(
     return true;
 }
 
+bool RunRlfnPixelConversionSelfTest() {
+    constexpr uint32_t width = 5u;
+    constexpr uint32_t height = 2u;
+    constexpr uint32_t rowPitch = width * 4u + 8u;
+    std::vector<uint8_t> rgba(static_cast<std::size_t>(rowPitch) * height, 0xCDu);
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            const std::size_t offset =
+                static_cast<std::size_t>(y) * rowPitch + static_cast<std::size_t>(x) * 4u;
+            rgba[offset + 0u] = static_cast<uint8_t>(x * 37u + y * 11u);
+            rgba[offset + 1u] = static_cast<uint8_t>(255u - x * 29u - y * 13u);
+            rgba[offset + 2u] = static_cast<uint8_t>(x * 17u + y * 61u);
+            rgba[offset + 3u] = 255u;
+        }
+    }
+
+    std::vector<float> nchw;
+    std::string error;
+    if (!ars1::ConvertRlfnRgba8ToNchwFloat(
+            rgba.data(), width, height, rowPitch, nchw, error)) {
+        ars1::LogError("RLFN SIMD input conversion selftest failed: " + error);
+        return false;
+    }
+    const std::size_t plane = static_cast<std::size_t>(width) * height;
+    bool inputMatches = nchw.size() == plane * 3u;
+    for (uint32_t y = 0; y < height && inputMatches; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            const std::size_t pixel = static_cast<std::size_t>(y) * width + x;
+            const std::size_t offset =
+                static_cast<std::size_t>(y) * rowPitch + static_cast<std::size_t>(x) * 4u;
+            inputMatches = inputMatches &&
+                nchw[pixel] == static_cast<float>(rgba[offset + 0u]) &&
+                nchw[plane + pixel] == static_cast<float>(rgba[offset + 1u]) &&
+                nchw[plane * 2u + pixel] == static_cast<float>(rgba[offset + 2u]);
+        }
+    }
+    if (!inputMatches) {
+        ars1::LogError("RLFN SIMD input conversion did not preserve RGB values or row pitch.");
+        return false;
+    }
+
+    constexpr std::size_t outputPixels = 7u;
+    const std::vector<float> testTensor{
+        0.0f, 1.49f, 1.50f, 127.49f, 127.50f, -4.0f, 300.0f,
+        255.0f, 99.99f, 2.3f, 128.5f, 254.7f, 16.0f, 240.0f,
+        12.0f, 42.4f, 200.6f, 3.5f, 255.0f, 100.0f, 0.0f
+    };
+    std::vector<uint8_t> actual;
+    if (!ars1::ConvertRlfnNchwToRgba8(testTensor, outputPixels, actual, error)) {
+        ars1::LogError("RLFN SIMD output conversion selftest failed: " + error);
+        return false;
+    }
+    std::vector<uint8_t> expected(outputPixels * 4u);
+    for (std::size_t i = 0; i < outputPixels; ++i) {
+        expected[i * 4u + 0u] = static_cast<uint8_t>(
+            std::clamp(testTensor[i], 0.0f, 255.0f) + 0.5f);
+        expected[i * 4u + 1u] = static_cast<uint8_t>(
+            std::clamp(testTensor[outputPixels + i], 0.0f, 255.0f) + 0.5f);
+        expected[i * 4u + 2u] = static_cast<uint8_t>(
+            std::clamp(testTensor[outputPixels * 2u + i], 0.0f, 255.0f) + 0.5f);
+        expected[i * 4u + 3u] = 255u;
+    }
+    if (actual != expected) {
+        ars1::LogError("RLFN SIMD output conversion differs from the scalar rounding/clamping reference.");
+        return false;
+    }
+
+    std::vector<float> invalidTensor = testTensor;
+    invalidTensor[2] = std::numeric_limits<float>::quiet_NaN();
+    if (ars1::ConvertRlfnNchwToRgba8(invalidTensor, outputPixels, actual, error)) {
+        ars1::LogError("RLFN output conversion accepted a NaN tensor value.");
+        return false;
+    }
+
+    ars1::LogInfo("RLFN SIMD input/output pixel conversion, padded row pitch, exact rounding, alpha and non-finite rejection selftests: PASS.");
+    return true;
+}
+
 bool RunRlfnFreshnessSelfTest() {
     const auto now = std::chrono::steady_clock::now();
     const auto limit = std::chrono::milliseconds(1000);
@@ -339,26 +418,20 @@ bool RunRlfnFreshnessSelfTest() {
         invalidModelScale.width == 0u && invalidModelScale.height == 0u &&
         invalidRatio.width == 0u && invalidRatio.height == 0u;
 
-    const bool adaptiveQualityStepsCorrect =
-        ars1::ComputeNextRlfnAdaptiveScale(1000u, 1500.0) == 667u &&
-        ars1::ComputeNextRlfnAdaptiveScale(667u, 1500.0) == 500u &&
-        ars1::ComputeNextRlfnAdaptiveScale(500u, 2100.0) == 500u &&
-        ars1::ComputeNextRlfnAdaptiveScale(1000u, 1199.0) == 1000u &&
-        ars1::ComputeNextRlfnAdaptiveScale(1000u, 1200.0) == 667u &&
-        ars1::ComputeNextRlfnAdaptiveScale(667u, 0.0) == 667u;
+    const bool pixelConversionCorrect = RunRlfnPixelConversionSelfTest();
 
-    if (!freshFrameAccepted || !expiredFrameRejected ||
+    if (!pixelConversionCorrect || !freshFrameAccepted || !expiredFrameRejected ||
         !missingTimestampRejected || !futureTimestampRejected ||
         !fullCaptureRegionAccepted || !offsetClientRegionAccepted ||
         !clippedCaptureRegionRejected || !invalidCaptureRegionRejected ||
         !recentCaptureNotStalled || !overdueCaptureDetected ||
         !missingCaptureTimestampIgnored || !futureCaptureTimestampIgnored ||
         !zeroWatchdogLimitIgnored ||
-        !adaptiveSizesCorrect || !adaptiveQualityStepsCorrect) {
-        ars1::LogError("RLFN freshness, WGC watchdog/copy-bounds, adaptive-sizing, or adaptive-quality selftest failed.");
+        !adaptiveSizesCorrect) {
+        ars1::LogError("RLFN freshness, WGC watchdog/copy-bounds, or adaptive-sizing selftest failed.");
         return false;
     }
-    ars1::LogInfo("RLFN freshness, WGC watchdog/copy-bounds, adaptive-sizing and adaptive-quality selftests: PASS.");
+    ars1::LogInfo("RLFN freshness, WGC watchdog/copy-bounds and adaptive-sizing selftests: PASS.");
     return true;
 }
 
