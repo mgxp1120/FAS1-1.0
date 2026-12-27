@@ -301,7 +301,7 @@ Only the synthetic full-frame parity test overrides the limit to three minutes,
 because Microsoft Basic Render Driver can take tens of seconds per DirectML
 inference; the launcher/game path always uses the default one-second limit.
 
-When measured worker time reaches 900 ms, the pipeline reduces model input
+When measured worker time reaches 1200 ms, the pipeline reduces model input
 resolution for subsequent inferences in controlled steps: 100% -> 66.7% -> 50%
 of the normal input dimensions. For a 1920x1080 x2 target this yields 960x540,
 then 640x360, then 480x270. The same relative steps apply to x4. The scale
