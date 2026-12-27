@@ -13,7 +13,7 @@ struct DynamicResolutionConfig {
     uint32_t maxScalePermille = 1000;
     uint32_t stepPermille = 50;
     uint32_t downscaleThresholdPermille = 920;
-    uint32_t upscaleThresholdPermille = 1080;
+    uint32_t upscaleThresholdPermille = 980;
     uint32_t downscaleConfirmSamples = 2;
     uint32_t upscaleConfirmSamples = 5;
     uint32_t minimumActiveFps = 5;
@@ -76,7 +76,7 @@ public:
         if (capturedFps < lowWatermark) {
             ++m_belowTargetSamples;
             m_aboveTargetSamples = 0;
-        } else if (capturedFps > highWatermark) {
+        } else if (capturedFps >= highWatermark) {
             ++m_aboveTargetSamples;
             m_belowTargetSamples = 0;
         } else {
