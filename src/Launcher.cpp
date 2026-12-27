@@ -139,6 +139,52 @@ void StartEngine() {
         return;
     }
 
+    const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
+    const wchar_t* modeArg = nullptr;
+    const wchar_t* modelFile = nullptr;
+    bool experimentalRlfn = false;
+    switch (mode) {
+    case 0: modeArg = L"quality"; break;
+    case 1: modeArg = L"performance"; break;
+    case 2:
+        modeArg = L"rlfn";
+        modelFile = L"rlfn_s_x2.onnx";
+        experimentalRlfn = true;
+        break;
+    case 3:
+        modeArg = L"rlfn-x4";
+        modelFile = L"rlfn_ntire_x4.onnx";
+        experimentalRlfn = true;
+        break;
+    default:
+        SetStatus(L"Selecione um modo de upscaling válido.");
+        return;
+    }
+
+    if (experimentalRlfn) {
+        const std::wstring modelPath = dir + L"\\models\\" + modelFile;
+        if (::GetFileAttributesW(modelPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            SetStatus(mode == 2
+                ? L"Modelo RLFN-S x2 não encontrado em models\\rlfn_s_x2.onnx."
+                : L"Modelo RLFN NTIRE x4 não encontrado em models\\rlfn_ntire_x4.onnx.");
+            return;
+        }
+
+        const int answer = ::MessageBoxW(
+            g_window,
+            L"RLFN usa super-resolução por IA e ainda é experimental. "
+            L"Pode ser bem mais lento que o FSR e depende de DirectML e do modelo instalado. "
+            L"Se a inicialização falhar, o FAS1 volta para o FSR.\n\nDeseja continuar?",
+            L"FAS1 - RLFN experimental",
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+        if (answer != IDYES) {
+            SetStatus(L"Inicialização RLFN cancelada.");
+            return;
+        }
+    }
+
+    // Allocate the cooperative-stop event only after the selected mode and
+    // its required model have been validated, so cancelled launches leak nothing.
     const DWORD launcherPid = ::GetCurrentProcessId();
     g_stopEventName = L"Local\\FAS1_Stop_" + std::to_wstring(launcherPid);
     g_stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, g_stopEventName.c_str());
@@ -147,8 +193,6 @@ void StartEngine() {
         return;
     }
 
-    const LRESULT mode = ::SendMessageW(g_modeCombo, CB_GETCURSEL, 0, 0);
-    const wchar_t* modeArg = (mode == 1) ? L"performance" : L"quality";
     std::wostringstream sharpnessArg;
     sharpnessArg << std::fixed << std::setprecision(2) << sharpness;
 
@@ -156,6 +200,9 @@ void StartEngine() {
         std::to_wstring(reinterpret_cast<uintptr_t>(g_windows[index].hwnd)) + L" --mode " + modeArg +
         L" --sharpness " + sharpnessArg.str() +
         L" --stop-event " + Quote(g_stopEventName);
+    if (experimentalRlfn) {
+        command += L" --experimental-rlfn";
+    }
     if (::SendMessageW(g_aspectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED)
         command += L" --keep-aspect";
     else
@@ -211,6 +258,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MODE)), nullptr, nullptr);
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Quality (FSR 1)"));
         ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Performance (Bilinear)"));
+        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"RLFN-S x2 (IA / DirectML)"));
+        ::SendMessageW(g_modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"RLFN NTIRE x4 (IA / DirectML)"));
         ::SendMessageW(g_modeCombo, CB_SETCURSEL, 0, 0);
         ::SendMessageW(g_modeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
