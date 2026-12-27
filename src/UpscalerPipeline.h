@@ -116,6 +116,7 @@ private:
         uint32_t srcHeight,
         uint32_t targetWidth,
         uint32_t targetHeight,
+        uint32_t profileScalePermille,
         double& workerMs,
         double& inferenceMs,
         double& convertMs,
