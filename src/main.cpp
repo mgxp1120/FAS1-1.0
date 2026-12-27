@@ -1019,8 +1019,8 @@ bool ResizeTargetClientWindow(
         return false;
     }
 
-    const int outerWidth = frame.right - frame.left;
-    const int outerHeight = frame.bottom - frame.top;
+    const LONG outerWidth = frame.right - frame.left;
+    const LONG outerHeight = frame.bottom - frame.top;
     HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO monitorInfo{};
     monitorInfo.cbSize = sizeof(monitorInfo);
@@ -1029,15 +1029,14 @@ bool ResizeTargetClientWindow(
         return false;
     }
     const RECT work = monitorInfo.rcWork;
-    const int workWidth = work.right - work.left;
-    const int workHeight = work.bottom - work.top;
-    const int maxX = std::max(work.left, work.right - outerWidth);
-    const int maxY = std::max(work.top, work.bottom - outerHeight);
-    const int x = std::clamp(windowRect.left, work.left, maxX);
-    const int y = std::clamp(windowRect.top, work.top, maxY);
+    const LONG maxX = std::max<LONG>(work.left, work.right - outerWidth);
+    const LONG maxY = std::max<LONG>(work.top, work.bottom - outerHeight);
+    const LONG x = std::clamp<LONG>(windowRect.left, work.left, maxX);
+    const LONG y = std::clamp<LONG>(windowRect.top, work.top, maxY);
 
     if (!::SetWindowPos(
-            hwnd, nullptr, x, y, outerWidth, outerHeight,
+            hwnd, nullptr, static_cast<int>(x), static_cast<int>(y),
+            static_cast<int>(outerWidth), static_cast<int>(outerHeight),
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
         error = "SetWindowPos failed while changing the game resolution: " +
             ars1::FormatHResult(HRESULT_FROM_WIN32(::GetLastError()));
