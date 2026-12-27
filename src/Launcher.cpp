@@ -27,6 +27,8 @@ constexpr int ID_ASPECT = 1010;
 constexpr int ID_VSYNC = 1011;
 constexpr int ID_HOTKEY_HINT = 1012;
 constexpr int ID_OVERLAY_LEVEL = 1013;
+constexpr int ID_DYNAMIC_RESOLUTION = 1014;
+constexpr int ID_DYNAMIC_TARGET_FPS = 1015;
 
 struct ResolutionProfile {
     const wchar_t* name;
@@ -57,6 +59,8 @@ HWND g_status = nullptr;
 HWND g_aspectCheck = nullptr;
 HWND g_vsyncCheck = nullptr;
 HWND g_overlayCombo = nullptr;
+HWND g_dynamicResolutionCheck = nullptr;
+HWND g_dynamicTargetFpsCombo = nullptr;
 HWND g_startButton = nullptr;
 HWND g_stopButton = nullptr;
 HWND g_refreshButton = nullptr;
@@ -110,6 +114,12 @@ void UpdateButtons() {
     if (g_overlayCombo) ::EnableWindow(g_overlayCombo, !running);
     if (g_sharpnessSlider) ::EnableWindow(g_sharpnessSlider, !running);
     if (g_refreshButton) ::EnableWindow(g_refreshButton, !running);
+    if (g_dynamicResolutionCheck) ::EnableWindow(g_dynamicResolutionCheck, !running);
+    if (g_dynamicTargetFpsCombo) {
+        const bool dynamicEnabled = g_dynamicResolutionCheck &&
+            ::SendMessageW(g_dynamicResolutionCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        ::EnableWindow(g_dynamicTargetFpsCombo, !running && dynamicEnabled);
+    }
 }
 
 uint32_t ScaleToEven(uint32_t value, uint32_t numerator, uint32_t denominator) {
@@ -411,6 +421,19 @@ void StartEngine() {
     const LRESULT overlayLevel = ::SendMessageW(g_overlayCombo, CB_GETCURSEL, 0, 0);
     command += L" --overlay-level " + std::to_wstring(overlayLevel == CB_ERR ? 3 : overlayLevel);
 
+    const bool dynamicResolution = g_dynamicResolutionCheck &&
+        ::SendMessageW(g_dynamicResolutionCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (dynamicResolution) {
+        static constexpr uint32_t kTargetFpsOptions[] = { 30u, 45u, 60u, 72u, 90u };
+        const LRESULT targetSelection =
+            ::SendMessageW(g_dynamicTargetFpsCombo, CB_GETCURSEL, 0, 0);
+        const std::size_t targetIndex = targetSelection >= 0 &&
+            targetSelection < static_cast<LRESULT>(std::size(kTargetFpsOptions))
+            ? static_cast<std::size_t>(targetSelection) : 2u;
+        command += L" --dynamic-resolution --target-fps " +
+            std::to_wstring(kTargetFpsOptions[targetIndex]) + L" --min-scale 400";
+    }
+
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     std::wstring mutableCommand = command;
@@ -427,9 +450,21 @@ void StartEngine() {
     }
 
     wchar_t status[256]{};
-    std::swprintf(status, std::size(status),
-        L"Ativo: %ls | %dx%d | saida em tela cheia. Ctrl+Alt+S para voltar.",
-        backendLabel, clientWidth, clientHeight);
+    if (dynamicResolution) {
+        const LRESULT targetSelection =
+            ::SendMessageW(g_dynamicTargetFpsCombo, CB_GETCURSEL, 0, 0);
+        static constexpr uint32_t kTargetFpsOptions[] = { 30u, 45u, 60u, 72u, 90u };
+        const std::size_t targetIndex = targetSelection >= 0 &&
+            targetSelection < static_cast<LRESULT>(std::size(kTargetFpsOptions))
+            ? static_cast<std::size_t>(targetSelection) : 2u;
+        std::swprintf(status, std::size(status),
+            L"Ativo: %ls | %dx%d | meta %u FPS | escala dinamica 40-100%%.",
+            backendLabel, clientWidth, clientHeight, kTargetFpsOptions[targetIndex]);
+    } else {
+        std::swprintf(status, std::size(status),
+            L"Ativo: %ls | %dx%d | saida em tela cheia. Ctrl+Alt+S para voltar.",
+            backendLabel, clientWidth, clientHeight);
+    }
     SetStatus(status);
     UpdateButtons();
 }
@@ -538,14 +573,41 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ::SendMessageW(g_overlayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Completo - CPU, GPU, RAM, VRAM e telemetria"));
         ::SendMessageW(g_overlayCombo, CB_SETCURSEL, 3, 0);
 
-        AddLabel(hwnd, 30, 474, 620, 42,
+        AddLabel(hwnd, 30, 472, 620, 34,
             L"Perfis sao relativos ao monitor. Em 1080p: Qualidade 720p, Balanceado 630p, Desempenho 540p. "
-            L"Use modo janela ou janela sem bordas.");
+            L"Use modo janela redimensionavel; fullscreen exclusivo nao e suportado.");
 
-        g_startButton = AddButton(hwnd, ID_START, 30, 528, 210, 38, L"Iniciar upscaling");
-        g_stopButton = AddButton(hwnd, ID_STOP, 252, 528, 150, 38, L"Parar e restaurar");
-        g_status = AddLabel(hwnd, 30, 577, 620, 30, L"Carregando janelas...");
-        AddLabel(hwnd, 30, 610, 620, 24,
+        g_dynamicResolutionCheck = ::CreateWindowW(
+            L"BUTTON", L"Resolução dinâmica (ajustar a janela para manter a meta de FPS)",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+            30, 510, 405, 26, hwnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_DYNAMIC_RESOLUTION)),
+            nullptr, nullptr);
+        ::SendMessageW(g_dynamicResolutionCheck, WM_SETFONT,
+            reinterpret_cast<WPARAM>(g_uiFont), TRUE);
+
+        AddLabel(hwnd, 450, 510, 92, 26, L"Meta FPS:");
+        g_dynamicTargetFpsCombo = ::CreateWindowW(
+            L"COMBOBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+            540, 507, 110, 150, hwnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_DYNAMIC_TARGET_FPS)),
+            nullptr, nullptr);
+        ::SendMessageW(g_dynamicTargetFpsCombo, WM_SETFONT,
+            reinterpret_cast<WPARAM>(g_uiFont), TRUE);
+        static constexpr const wchar_t* kTargetLabels[] = {
+            L"30 FPS", L"45 FPS", L"60 FPS", L"72 FPS", L"90 FPS"
+        };
+        for (const auto* label : kTargetLabels)
+            ::SendMessageW(g_dynamicTargetFpsCombo, CB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(label));
+        ::SendMessageW(g_dynamicTargetFpsCombo, CB_SETCURSEL, 2, 0);
+        ::EnableWindow(g_dynamicTargetFpsCombo, FALSE);
+
+        g_startButton = AddButton(hwnd, ID_START, 30, 550, 210, 38, L"Iniciar upscaling");
+        g_stopButton = AddButton(hwnd, ID_STOP, 252, 550, 150, 38, L"Parar e restaurar");
+        g_status = AddLabel(hwnd, 30, 598, 620, 30, L"Carregando janelas...");
+        AddLabel(hwnd, 30, 631, 620, 24,
             L"Atalhos: Ctrl + Alt + S para parar  |  Ctrl + Shift + O para mostrar/ocultar o overlay.");
         RefreshWindows();
         UpdateButtons();
@@ -561,6 +623,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case ID_STOP:
             StopEngine();
+            return 0;
+        case ID_DYNAMIC_RESOLUTION:
+            UpdateButtons();
             return 0;
         }
         break;
@@ -628,7 +693,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     g_window = ::CreateWindowExW(0, wc.lpszClassName, L"FAS1 - Upscaling",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 700, 690, nullptr, nullptr, instance, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, 700, 730, nullptr, nullptr, instance, nullptr);
     if (!g_window) return 1;
 
     g_stopHotkeyRegistered = ::RegisterHotKey(
