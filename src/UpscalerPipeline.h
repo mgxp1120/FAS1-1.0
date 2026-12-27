@@ -69,7 +69,8 @@ public:
     double GetRlfnOutputAgeMs() const noexcept;
     // Call once for every new captured frame. AI output is only presented when
     // it was computed from the latest one, so an old image is never shown.
-    void NotifyNewSourceFrame() noexcept;
+    void NotifyNewSourceFrame(
+        std::chrono::steady_clock::time_point capturedAt = std::chrono::steady_clock::now()) noexcept;
     // True when RenderFrame must run again to advance the AI work on a still image.
     bool NeedsRlfnPump() const;
     void Shutdown();
@@ -180,6 +181,7 @@ private:
     bool IsSourceStill() const noexcept;
     uint64_t m_sourceSequence = 0;
     std::chrono::steady_clock::time_point m_sourceChangedAt{};
+    std::chrono::steady_clock::time_point m_sourceCapturedAt{};
     uint64_t m_rlfnQueuedSource = UINT64_MAX;
     uint64_t m_rlfnInflightSource = 0;
     uint64_t m_rlfnOutputSource = 0;
