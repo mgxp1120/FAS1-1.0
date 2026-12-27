@@ -191,9 +191,31 @@ RlfnRuntime::~RlfnRuntime() {
     Shutdown();
 }
 
+void RlfnRuntime::ReleaseGpuDmlAllocations() noexcept {
+#ifdef ARS1_HAS_ONNXRUNTIME
+    if (m_dmlApi) {
+        const auto* dmlApi = static_cast<const OrtDmlApi*>(m_dmlApi);
+        if (m_gpuInputDmlAllocation) {
+            OrtStatus* status = dmlApi->FreeGPUAllocation(m_gpuInputDmlAllocation);
+            if (status) Ort::GetApi().ReleaseStatus(status);
+            m_gpuInputDmlAllocation = nullptr;
+        }
+        if (m_gpuOutputDmlAllocation) {
+            OrtStatus* status = dmlApi->FreeGPUAllocation(m_gpuOutputDmlAllocation);
+            if (status) Ort::GetApi().ReleaseStatus(status);
+            m_gpuOutputDmlAllocation = nullptr;
+        }
+    } else {
+        m_gpuInputDmlAllocation = nullptr;
+        m_gpuOutputDmlAllocation = nullptr;
+    }
+#endif
+}
+
 void RlfnRuntime::Shutdown() {
     m_scale = 4;
 #ifdef ARS1_HAS_ONNXRUNTIME
+    ReleaseGpuDmlAllocations();
     m_session.reset();
     m_dmlDevice = nullptr;
     m_d3d12Queue = nullptr;
@@ -576,27 +598,39 @@ bool RlfnRuntime::RunD3D12Resources(
         }
     };
 
+    const bool reuseConfiguredAllocations =
+        inputResource == m_gpuInputTensor.get() &&
+        outputResource == m_gpuOutputTensor.get() &&
+        m_gpuInputDmlAllocation && m_gpuOutputDmlAllocation;
     void* inputDmlRaw = nullptr;
-    try {
-        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
-            inputResource, &inputDmlRaw));
-    } catch (const Ort::Exception& ex) {
-        error = std::string("Could not wrap D3D12 input tensor for DirectML: ") + ex.what();
-        return false;
+    void* outputDmlRaw = nullptr;
+    if (!reuseConfiguredAllocations) {
+        try {
+            Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+                inputResource, &inputDmlRaw));
+            Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+                outputResource, &outputDmlRaw));
+        } catch (const Ort::Exception& ex) {
+            if (inputDmlRaw) {
+                OrtStatus* status = dmlApi->FreeGPUAllocation(inputDmlRaw);
+                if (status) Ort::GetApi().ReleaseStatus(status);
+            }
+            if (outputDmlRaw) {
+                OrtStatus* status = dmlApi->FreeGPUAllocation(outputDmlRaw);
+                if (status) Ort::GetApi().ReleaseStatus(status);
+            }
+            error = std::string("Could not wrap D3D12 tensors for DirectML: ") + ex.what();
+            return false;
+        }
     }
     std::unique_ptr<void, decltype(freeDmlAllocation)> inputDml(
         inputDmlRaw, freeDmlAllocation);
-
-    void* outputDmlRaw = nullptr;
-    try {
-        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
-            outputResource, &outputDmlRaw));
-    } catch (const Ort::Exception& ex) {
-        error = std::string("Could not wrap D3D12 output tensor for DirectML: ") + ex.what();
-        return false;
-    }
     std::unique_ptr<void, decltype(freeDmlAllocation)> outputDml(
         outputDmlRaw, freeDmlAllocation);
+    void* inputAllocation = reuseConfiguredAllocations
+        ? m_gpuInputDmlAllocation : inputDml.get();
+    void* outputAllocation = reuseConfiguredAllocations
+        ? m_gpuOutputDmlAllocation : outputDml.get();
 
     const std::array<int64_t, 4> inputShape{
         1, 3, static_cast<int64_t>(height), static_cast<int64_t>(width) };
@@ -607,10 +641,10 @@ bool RlfnRuntime::RunD3D12Resources(
 
     try {
         Ort::Value inputTensor = Ort::Value::CreateTensor(
-            dmlMemoryInfo, inputDml.get(), static_cast<std::size_t>(inputBytes),
+            dmlMemoryInfo, inputAllocation, static_cast<std::size_t>(inputBytes),
             inputShape.data(), inputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
         Ort::Value outputTensor = Ort::Value::CreateTensor(
-            dmlMemoryInfo, outputDml.get(), static_cast<std::size_t>(outputBytes),
+            dmlMemoryInfo, outputAllocation, static_cast<std::size_t>(outputBytes),
             outputShape.data(), outputShape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
 
         const char* inputNames[] = { m_inputName.c_str() };
@@ -901,6 +935,7 @@ bool RlfnRuntime::ConfigureGpuInterop(
     error = "GPU interop requires an ONNX Runtime DirectML build.";
     return false;
 #else
+    ReleaseGpuDmlAllocations();
     m_gpuInteropConfigured = false;
     m_gpuSharedInputTexture = nullptr;
     m_gpuSharedOutputTexture = nullptr;
@@ -1047,6 +1082,21 @@ bool RlfnRuntime::ConfigureGpuInterop(
     hr = createTensorBuffer(outputFloats * sizeof(float), m_gpuOutputTensor);
     if (FAILED(hr)) {
         error = "Could not allocate the GPU RLFN output tensor: " + FormatHResult(hr);
+        return false;
+    }
+
+    // These D3D12 tensor buffers are reused for every GPU-resident inference.
+    // Wrap them once; recreating/freeing ONNX Runtime external allocations on
+    // every image adds avoidable CPU/driver work to the AI path.
+    const auto* dmlApi = static_cast<const OrtDmlApi*>(m_dmlApi);
+    try {
+        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+            m_gpuInputTensor.get(), &m_gpuInputDmlAllocation));
+        Ort::ThrowOnError(dmlApi->CreateGPUAllocationFromD3DResource(
+            m_gpuOutputTensor.get(), &m_gpuOutputDmlAllocation));
+    } catch (const Ort::Exception& ex) {
+        ReleaseGpuDmlAllocations();
+        error = std::string("Could not cache DirectML external tensor allocations: ") + ex.what();
         return false;
     }
 
