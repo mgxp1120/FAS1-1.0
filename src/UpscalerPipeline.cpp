@@ -557,10 +557,7 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
     // being sampled. Release it only after the source changes (or becomes
     // stale), so the D3D12 worker cannot overwrite a frame still on screen.
     if (m_rlfnGpuOutputNeedsRelease &&
-        (m_rlfnOutputSource != m_sourceSequence ||
-         !IsSourceFrameFresh(
-             m_rlfnOutputTimestamp, std::chrono::steady_clock::now(),
-             m_rlfnMaxSourceFrameAge))) {
+        m_rlfnOutputSource != m_sourceSequence) {
         if (!m_rlfnInteropContext4 || !m_rlfnInteropFence11 ||
             m_rlfnOutputCompletionFenceValue == 0) {
             error = "GPU RLFN output ownership fence was lost.";
@@ -600,13 +597,24 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
         completedGpuThisCall = true;
         if (!workerError.empty()) {
             ++m_rlfnConsecutiveFailures;
+            LogInfo("GPU-resident RLFN failed; switching to the retained CPU staging bridge: " +
+                workerError);
+            m_rlfnGpuInteropUnavailable = true;
+            m_rlfnGpuOutputNeedsRelease = false;
+            m_rlfnOutputCompletionFenceValue = 0;
             m_hasRlfnOutput = false;
             m_rlfnOutputTimestamp = {};
-            error = workerError;
-            if (m_rlfnConsecutiveFailures >= 3u) {
-                m_rlfnDisabledForSession = true;
-                error = "RLFN disabled after three GPU-resident inference failures: " + workerError;
-            }
+            m_rlfnInputUav = nullptr;
+            m_rlfnInputSrv = nullptr;
+            m_rlfnInputTex = nullptr;
+            m_rlfnOutputSrv = nullptr;
+            m_rlfnOutputTex = nullptr;
+            m_rlfnInteropFence11 = nullptr;
+            m_rlfnInteropContext4 = nullptr;
+            m_rlfnInputWidth = m_rlfnInputHeight = 0;
+            m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
+            error.clear();
+            handled = false;
             return false;
         }
         m_rlfnConsecutiveFailures = 0;
