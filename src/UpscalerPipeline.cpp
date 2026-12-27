@@ -192,7 +192,7 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t scalePermille) noexcept {
     if (targetWidth == 0 || targetHeight == 0 ||
         (modelScale != 2u && modelScale != 4u) ||
-        scalePermille == 0u || scalePermille > 1000u) {
+        scalePermille == 0u || scalePermille > 1500u) {
         return {};
     }
 
@@ -212,10 +212,23 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
             std::numeric_limits<uint32_t>::max()));
     };
 
-    return {
-        scaleEvenDimension(baseWidth),
-        scaleEvenDimension(baseHeight)
-    };
+    uint32_t width = scaleEvenDimension(baseWidth);
+    uint32_t height = scaleEvenDimension(baseHeight);
+
+    // Keep the native RLFN worker within its 1-megapixel input allocation guard.
+    // This matters when the output monitor is 1440p/4K and a quality profile is selected.
+    constexpr uint64_t kMaxModelInputPixels = 1024ull * 1024ull;
+    const uint64_t requestedPixels = static_cast<uint64_t>(width) * height;
+    if (requestedPixels > kMaxModelInputPixels) {
+        const double correction = std::sqrt(
+            static_cast<double>(kMaxModelInputPixels) /
+            static_cast<double>(requestedPixels));
+        width = std::max<uint32_t>(16u,
+            static_cast<uint32_t>(static_cast<double>(width) * correction) & ~1u);
+        height = std::max<uint32_t>(16u,
+            static_cast<uint32_t>(static_cast<double>(height) * correction) & ~1u);
+    }
+    return { width, height };
 }
 
 bool UpscalerPipeline::IsSourceFrameFresh(
@@ -520,6 +533,7 @@ bool UpscalerPipeline::RunRlfnInference(
     uint32_t srcHeight,
     uint32_t targetWidth,
     uint32_t targetHeight,
+    uint32_t profileScalePermille,
     double& workerMs,
     double& inferenceMs,
     double& convertMs,
@@ -701,8 +715,12 @@ bool UpscalerPipeline::RunRlfnInference(
     }
 
     const uint32_t modelScale = m_rlfnRuntime.GetScale();
+    const uint64_t effectiveProfileScale =
+        (static_cast<uint64_t>(std::clamp(profileScalePermille, 500u, 1500u)) *
+         m_rlfnAdaptiveInputScalePermille + 500u) / 1000u;
     const RlfnInputDimensions aiDimensions = ComputeRlfnInputDimensions(
-        targetWidth, targetHeight, modelScale, m_rlfnAdaptiveInputScalePermille);
+        targetWidth, targetHeight, modelScale,
+        static_cast<uint32_t>(std::min<uint64_t>(effectiveProfileScale, 1500u)));
     const uint32_t aiWidth = aiDimensions.width;
     const uint32_t aiHeight = aiDimensions.height;
     if (aiWidth == 0 || aiHeight == 0) {
@@ -1058,6 +1076,7 @@ bool UpscalerPipeline::RenderFrame(
         bool aiFrameProduced = false;
         const bool hasUsableOutput = RunRlfnInference(
             context, captureSrv, srcWidth, srcHeight, dstW, dstH,
+            config.rlfnProfileInputScalePermille,
             workerMs, inferenceMs, convertMs, readbackMs, uploadMs,
             aiFrameProduced, aiError);
         timings.aiMs = workerMs;
