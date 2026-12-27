@@ -68,6 +68,7 @@ public:
         RlfnExecutionProvider provider,
         std::chrono::milliseconds maxSourceFrameAge = std::chrono::milliseconds(2500));
     double GetRlfnOutputAgeMs() const noexcept;
+    bool IsGpuResidentRlfnActive() const noexcept;
     // Call once for every new captured frame. AI output is only presented when
     // it was computed from the latest one, so an old image is never shown.
     void NotifyNewSourceFrame(
