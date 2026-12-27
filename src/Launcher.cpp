@@ -578,7 +578,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             L"Use modo janela redimensionavel; fullscreen exclusivo nao e suportado.");
 
         g_dynamicResolutionCheck = ::CreateWindowW(
-            L"BUTTON", L"Resolução dinâmica (ajustar a janela para manter a meta de FPS)",
+            L"BUTTON", L"Resolução dinâmica da janela do jogo",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
             30, 510, 405, 26, hwnd,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_DYNAMIC_RESOLUTION)),
