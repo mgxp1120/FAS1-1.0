@@ -19,7 +19,7 @@ struct RlfnInputDimensions {
 };
 
 // Computes even, bounded model input dimensions from the final presentation
-// size, model scale and adaptive input-quality ratio (1000 = 100%).
+// size, model scale and input-quality ratio (1000 = 100%, 1500 = 150%).
 RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t targetWidth,
     uint32_t targetHeight,
