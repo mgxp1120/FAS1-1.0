@@ -1146,8 +1146,8 @@ int main(int argc, char** argv) {
             { 32, 48 },
             { 64, 64 },
             { 48, 80 },
-            { 320, 180 }, // representative mid-size inference
-            { 480, 270 }, // representative larger inference
+            { 160, 90 },  // bounded representative inference for the DML software runner
+            { 480, 270 }, // retained for CPU tests; native benchmark covers larger DML inputs
         };
         const std::size_t testSizeCount =
             rlfnSelfTestProvider == ars1::RlfnExecutionProvider::DirectML ? 4u : 5u;
