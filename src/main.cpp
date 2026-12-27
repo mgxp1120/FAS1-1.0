@@ -405,6 +405,15 @@ bool RunRlfnFreshnessSelfTest() {
     const auto x4Quality = ars1::ComputeRlfnInputDimensions(1920, 1080, 4, 1333);
     const auto x4TwoThirds = ars1::ComputeRlfnInputDimensions(1920, 1080, 4, 667);
     const auto x2UltraHdQuality = ars1::ComputeRlfnInputDimensions(3840, 2160, 2, 1333);
+    const uint32_t x2Source720pScale = ars1::ComputeRlfnSourceMatchedScalePermille(
+        1280u, 720u, 1920u, 1080u, 2u, 1333u);
+    const uint32_t x2Source400Scale = ars1::ComputeRlfnSourceMatchedScalePermille(
+        768u, 432u, 1920u, 1080u, 2u, 1333u);
+    const uint32_t x4Source400Scale = ars1::ComputeRlfnSourceMatchedScalePermille(
+        768u, 432u, 1920u, 1080u, 4u, 1333u);
+    const uint32_t invalidSourceMatchedScale =
+        ars1::ComputeRlfnSourceMatchedScalePermille(
+            0u, 432u, 1920u, 1080u, 2u, 1333u);
     const auto invalidScale = ars1::ComputeRlfnInputDimensions(1920, 1080, 0, 667);
     const auto invalidModelScale = ars1::ComputeRlfnInputDimensions(1920, 1080, 3, 667);
     const auto invalidRatio = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 1501);
@@ -418,6 +427,8 @@ bool RunRlfnFreshnessSelfTest() {
         x2TwoThirds.width == 640u && x2TwoThirds.height == 360u &&
         x2Half.width == 480u && x2Half.height == 270u &&
         x4TwoThirds.width == 320u && x4TwoThirds.height == 180u &&
+        x2Source720pScale == 1333u && x2Source400Scale == 800u &&
+        x4Source400Scale == 1333u && invalidSourceMatchedScale == 0u &&
         invalidScale.width == 0u && invalidScale.height == 0u &&
         invalidModelScale.width == 0u && invalidModelScale.height == 0u &&
         invalidRatio.width == 0u && invalidRatio.height == 0u;
@@ -443,8 +454,7 @@ bool RunRlfnFreshnessSelfTest() {
             70.0, controlStart + std::chrono::seconds(2u + sample));
     }
     const bool upscaleHysteresisCorrect = upscaleCandidate == 700u;
-    const uint32_t lowResolutionWidth = 0;
-    uint32_t scaledWidth = lowResolutionWidth;
+    uint32_t scaledWidth = 0;
     uint32_t scaledHeight = 0;
     const bool dynamicSizeCorrect =
         ars1::ComputeDynamicResolutionSize(1920u, 1080u, 400u, scaledWidth, scaledHeight) &&
@@ -1408,8 +1418,10 @@ int main(int argc, char** argv) {
     }
 
     if (selfTest) {
-        const bool passed = ars1::ShaderLibrary::RunSelfTest();
-        return passed ? 0 : 1;
+        const bool shadersPassed = ars1::ShaderLibrary::RunSelfTest();
+        const bool pipelineHelpersPassed =
+            shadersPassed && RunRlfnFreshnessSelfTest();
+        return pipelineHelpersPassed ? 0 : 1;
     }
 
     if (d3dInteropSelfTest) {
