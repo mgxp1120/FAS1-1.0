@@ -67,6 +67,14 @@ bool RunD3DInteropSelfTest() {
         }
     }
 
+    D3D11_FEATURE_DATA_D3D11_OPTIONS d3d11Options{};
+    hr = device11->CheckFeatureSupport(
+        D3D11_FEATURE_D3D11_OPTIONS, &d3d11Options, sizeof(d3d11Options));
+    if (FAILED(hr) || !d3d11Options.ExtendedResourceSharing) {
+        LogInfo("D3D11/D3D12 interop selftest SKIP: adapter does not advertise ExtendedResourceSharing for shared UAV textures.");
+        return true;
+    }
+
     winrt::com_ptr<ID3D12Device> device12;
     hr = ::D3D12CreateDevice(
         adapter.get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device12.put()));
@@ -86,7 +94,8 @@ bool RunD3DInteropSelfTest() {
     // D3D11 produces the shared texture, then D3D12 compute writes it as
     // a UAV after the producer fence. D3D11 consumes it after the completion fence.
     textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+    textureDesc.MiscFlags =
+        D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
     winrt::com_ptr<ID3D11Texture2D> texture11;
     hr = device11->CreateTexture2D(&textureDesc, nullptr, texture11.put());
