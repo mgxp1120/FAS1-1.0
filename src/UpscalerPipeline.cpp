@@ -528,19 +528,6 @@ bool UpscalerPipeline::RunRlfnInference(
         return false;
     }
 
-    // Sequence IDs only advance when WGC delivers a frame. Expire a cached
-    // AI result by its source timestamp as well, so a capture stall can never
-    // leave a frozen neural image on screen indefinitely.
-    if (m_hasRlfnOutput && !IsSourceFrameFresh(
-            m_rlfnOutputTimestamp,
-            std::chrono::steady_clock::now(),
-            m_rlfnMaxSourceFrameAge)) {
-        m_hasRlfnOutput = false;
-        m_rlfnOutputTimestamp = {};
-        m_rlfnOutputSource = UINT64_MAX;
-        LogInfo("RLFN cached output expired; using live FSR1 until a fresh AI result is ready.");
-    }
-
     uint32_t completedInputWidth = 0;
     uint32_t completedInputHeight = 0;
     std::chrono::steady_clock::time_point completedCapturedAt{};
