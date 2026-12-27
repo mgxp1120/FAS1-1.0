@@ -651,6 +651,11 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
         ars1::LogError("RLFN end-to-end pipeline smoke test timed out before presenting an AI frame.");
         return false;
     }
+    if (pipeline.IsGpuResidentRlfnActive()) {
+        ars1::LogInfo("RLFN GPU-resident D3D11/D3D12/DirectML route activated during the live pipeline smoke test.");
+    } else {
+        ars1::LogInfo("RLFN live pipeline smoke test used the CPU staging compatibility fallback; GPU-resident interop was unavailable on this adapter.");
+    }
     const double completedInferenceMs = timings.aiMs;
 
     // The worker has already accepted the next capture after presenting the
