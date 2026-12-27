@@ -19,6 +19,164 @@
 #endif
 
 namespace ars1 {
+namespace {
+
+#if defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__)
+#define ARS1_RLFN_HAS_SSE2 1
+#include <emmintrin.h>
+#else
+#define ARS1_RLFN_HAS_SSE2 0
+#endif
+
+// Convert the RGBA8 model-input image into the model's planar NCHW RGB float
+// tensor. The SIMD path is bit-exact with the scalar byte-to-float conversion.
+bool ConvertRlfnRgba8ToNchwFloat(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    uint32_t rowPitch,
+    std::vector<float>& output,
+    std::string& error) {
+    error.clear();
+    const uint64_t pixels = static_cast<uint64_t>(width) * height;
+    const uint64_t rowBytes = static_cast<uint64_t>(width) * 4u;
+    if (!rgba || width == 0u || height == 0u || rowPitch < rowBytes ||
+        pixels > output.max_size() / 3u) {
+        error = "RLFN RGBA-to-NCHW conversion received invalid dimensions, stride, or input.";
+        return false;
+    }
+    try {
+        output.resize(static_cast<std::size_t>(pixels) * 3u);
+    } catch (const std::bad_alloc&) {
+        error = "Not enough system memory for the RLFN input tensor.";
+        return false;
+    }
+
+    const std::size_t planeSize = static_cast<std::size_t>(pixels);
+    const __m128i channelMask = _mm_set1_epi32(0xff);
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* row = rgba + static_cast<std::size_t>(y) * rowPitch;
+        const std::size_t rowBase = static_cast<std::size_t>(y) * width;
+        uint32_t x = 0u;
+#if ARS1_RLFN_HAS_SSE2
+        for (; x + 4u <= width; x += 4u) {
+            // Four RGBA pixels are four packed 32-bit lanes. Shift/mask each
+            // channel, convert four bytes to float, and write three planar runs.
+            const __m128i packed = _mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(row + static_cast<std::size_t>(x) * 4u));
+            const __m128 r = _mm_cvtepi32_ps(_mm_and_si128(
+                _mm_srli_epi32(packed, 0), channelMask));
+            const __m128 g = _mm_cvtepi32_ps(_mm_and_si128(
+                _mm_srli_epi32(packed, 8), channelMask));
+            const __m128 b = _mm_cvtepi32_ps(_mm_and_si128(
+                _mm_srli_epi32(packed, 16), channelMask));
+            const std::size_t index = rowBase + x;
+            _mm_storeu_ps(output.data() + index, r);
+            _mm_storeu_ps(output.data() + planeSize + index, g);
+            _mm_storeu_ps(output.data() + planeSize * 2u + index, b);
+        }
+#endif
+        for (; x < width; ++x) {
+            const uint8_t* pixel = row + static_cast<std::size_t>(x) * 4u;
+            const std::size_t index = rowBase + x;
+            output[index] = static_cast<float>(pixel[0]);
+            output[planeSize + index] = static_cast<float>(pixel[1]);
+            output[planeSize * 2u + index] = static_cast<float>(pixel[2]);
+        }
+    }
+    return true;
+}
+
+// Convert planar NCHW float RGB into RGBA8 for the D3D11 upload. SSE2 handles
+// four pixels at once; rounding, clamping, alpha, and invalid-value rejection
+// are identical to the scalar reference path.
+bool ConvertRlfnNchwToRgba8(
+    const std::vector<float>& input,
+    std::size_t pixelCount,
+    std::vector<uint8_t>& output,
+    std::string& error) {
+    error.clear();
+    if (pixelCount == 0u || pixelCount > input.max_size() / 3u ||
+        input.size() != pixelCount * 3u ||
+        pixelCount > output.max_size() / 4u) {
+        error = "RLFN NCHW-to-RGBA conversion received an invalid tensor size.";
+        return false;
+    }
+    try {
+        output.resize(pixelCount * 4u);
+    } catch (const std::bad_alloc&) {
+        error = "Not enough system memory for the RLFN RGBA output frame.";
+        return false;
+    }
+
+    const float* red = input.data();
+    const float* green = input.data() + pixelCount;
+    const float* blue = input.data() + pixelCount * 2u;
+    std::size_t i = 0u;
+#if ARS1_RLFN_HAS_SSE2
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 half = _mm_set1_ps(0.5f);
+    const __m128 maxByte = _mm_set1_ps(255.0f);
+    const __m128 finiteMax = _mm_set1_ps(std::numeric_limits<float>::max());
+    const __m128 signMask = _mm_set1_ps(-0.0f);
+    const __m128i zeroI = _mm_setzero_si128();
+    const __m128i alpha = _mm_set1_epi8(static_cast<char>(0xff));
+    for (; i + 4u <= pixelCount; i += 4u) {
+        const __m128 r = _mm_loadu_ps(red + i);
+        const __m128 g = _mm_loadu_ps(green + i);
+        const __m128 b = _mm_loadu_ps(blue + i);
+        const auto finiteMask = [&](const __m128 value) {
+            const __m128 ordered = _mm_cmpord_ps(value, value);
+            const __m128 absolute = _mm_andnot_ps(signMask, value);
+            return _mm_and_ps(ordered, _mm_cmple_ps(absolute, finiteMax));
+        };
+        const __m128 valid = _mm_and_ps(
+            _mm_and_ps(finiteMask(r), finiteMask(g)), finiteMask(b));
+        if (_mm_movemask_ps(valid) != 0x0f) {
+            error = "RLFN produced NaN or infinite pixel values; frame rejected.";
+            output.clear();
+            return false;
+        }
+
+        const __m128i r32 = _mm_cvttps_epi32(
+            _mm_add_ps(_mm_min_ps(_mm_max_ps(r, zero), maxByte), half));
+        const __m128i g32 = _mm_cvttps_epi32(
+            _mm_add_ps(_mm_min_ps(_mm_max_ps(g, zero), maxByte), half));
+        const __m128i b32 = _mm_cvttps_epi32(
+            _mm_add_ps(_mm_min_ps(_mm_max_ps(b, zero), maxByte), half));
+        const __m128i r8 = _mm_packus_epi16(_mm_packs_epi32(r32, zeroI), zeroI);
+        const __m128i g8 = _mm_packus_epi16(_mm_packs_epi32(g32, zeroI), zeroI);
+        const __m128i b8 = _mm_packus_epi16(_mm_packs_epi32(b32, zeroI), zeroI);
+        const __m128i rg = _mm_unpacklo_epi8(r8, g8);
+        const __m128i ba = _mm_unpacklo_epi8(b8, alpha);
+        const __m128i firstPair = _mm_unpacklo_epi16(rg, ba);
+        const __m128i secondPair = _mm_unpackhi_epi16(rg, ba);
+        const __m128i rgba = _mm_unpacklo_epi64(firstPair, secondPair);
+        _mm_storeu_si128(
+            reinterpret_cast<__m128i*>(output.data() + i * 4u), rgba);
+    }
+#endif
+    for (; i < pixelCount; ++i) {
+        const float r = red[i];
+        const float g = green[i];
+        const float b = blue[i];
+        if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+            error = "RLFN produced NaN or infinite pixel values; frame rejected.";
+            output.clear();
+            return false;
+        }
+        const std::size_t dst = i * 4u;
+        output[dst] = static_cast<uint8_t>(std::clamp(r, 0.0f, 255.0f) + 0.5f);
+        output[dst + 1u] = static_cast<uint8_t>(std::clamp(g, 0.0f, 255.0f) + 0.5f);
+        output[dst + 2u] = static_cast<uint8_t>(std::clamp(b, 0.0f, 255.0f) + 0.5f);
+        output[dst + 3u] = 255u;
+    }
+    return true;
+}
+
+
+} // namespace
+
 
 RlfnRuntime::RlfnRuntime()
 #ifdef ARS1_HAS_ONNXRUNTIME
