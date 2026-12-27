@@ -472,7 +472,13 @@ bool RunRlfnFreshnessSelfTest() {
         !missingCaptureTimestampIgnored || !futureCaptureTimestampIgnored ||
         !zeroWatchdogLimitIgnored ||
         !adaptiveSizesCorrect) {
-        ars1::LogError("RLFN freshness/WGC checks, adaptive sizing, or dynamic-resolution controller selftest failed.");
+        ars1::LogError(
+            "RLFN/dynamic-resolution selftest failed: pixels=" +
+            std::to_string(pixelConversionCorrect) +
+            ", downscale=" + std::to_string(downscaleHysteresisCorrect) +
+            ", upscale=" + std::to_string(upscaleHysteresisCorrect) +
+            ", size=" + std::to_string(dynamicSizeCorrect) +
+            ", AI-sizing=" + std::to_string(adaptiveSizesCorrect) + ".");
         return false;
     }
     ars1::LogInfo("RLFN freshness, WGC watchdog/copy-bounds, adaptive sizing and dynamic-resolution hysteresis selftests: PASS.");
