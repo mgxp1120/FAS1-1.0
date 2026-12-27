@@ -431,7 +431,7 @@ void StartEngine() {
             targetSelection < static_cast<LRESULT>(std::size(kTargetFpsOptions))
             ? static_cast<std::size_t>(targetSelection) : 2u;
         command += L" --dynamic-resolution --target-fps " +
-            std::to_wstring(kTargetFpsOptions[targetIndex]) + L" --min-scale 400";
+            std::to_wstring(kTargetFpsOptions[targetIndex]) + L" --min-scale 835";
     }
 
     STARTUPINFOW si{};
