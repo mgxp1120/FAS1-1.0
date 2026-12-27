@@ -1088,6 +1088,18 @@ int main(int argc, char** argv) {
                 worker.Stop();
                 return 1;
             }
+            if (!std::isfinite(elapsedMs) || !std::isfinite(inferenceMs) ||
+                !std::isfinite(outputConvertMs) || inferenceMs < 0.0 ||
+                outputConvertMs < 0.0 ||
+                inferenceMs + outputConvertMs > elapsedMs + 1.0) {
+                ars1::LogError("RLFN worker returned invalid or inconsistent stage timings.");
+                worker.Stop();
+                return 1;
+            }
+            ars1::LogInfo(
+                "RLFN worker stage timing: inference=" + std::to_string(inferenceMs) +
+                " ms, output conversion=" + std::to_string(outputConvertMs) +
+                " ms, total worker=" + std::to_string(elapsedMs) + " ms.");
 
             const uint32_t outputWidth = testWidth * runtime.GetScale();
             const uint32_t outputHeight = testHeight * runtime.GetScale();
