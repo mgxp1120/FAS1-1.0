@@ -171,7 +171,7 @@ uint32_t ComputeNextRlfnAdaptiveScale(
     // model input area in controlled steps instead of immediately disabling
     // RLFN. This is a quality/performance trade-off, not a frame-generation
     // mechanism and not a promise of real-time inference.
-    constexpr double kSlowInferenceThresholdMs = 900.0;
+    constexpr double kSlowInferenceThresholdMs = 1200.0;
     if (workerMs < kSlowInferenceThresholdMs) {
         return currentScalePermille;
     }
