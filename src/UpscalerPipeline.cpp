@@ -167,7 +167,7 @@ uint32_t ComputeNextRlfnAdaptiveScale(
         return currentScalePermille;
     }
 
-    // A ~900 ms inference is already far too slow to refresh often. Reduce
+    // A ~1200 ms inference is already too slow to refresh often. Reduce
     // model input area in controlled steps instead of immediately disabling
     // RLFN. This is a quality/performance trade-off, not a frame-generation
     // mechanism and not a promise of real-time inference.
@@ -573,8 +573,8 @@ bool UpscalerPipeline::RunRlfnInference(
             m_rlfnSlowResults = 0;
             m_rlfnQueuedSource = UINT64_MAX;
             LogInfo("RLFN adaptive input quality reduced from " +
-                std::to_string(previousScale / 10u) + "% to " +
-                std::to_string(nextAdaptiveScale / 10u) +
+                std::to_string((previousScale + 5u) / 10u) + "% to " +
+                std::to_string((nextAdaptiveScale + 5u) / 10u) +
                 "% after " + std::to_string(workerMs) +
                 " ms worker time. Output quality may decrease while inference gets lighter.");
         } else {
