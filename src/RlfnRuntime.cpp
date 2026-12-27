@@ -731,6 +731,8 @@ bool RlfnWorker::Start(RlfnRuntime* runtime) {
     m_completedRgba.clear();
     m_completedError.clear();
     m_completedMs = 0.0;
+    m_completedInferenceMs = 0.0;
+    m_completedOutputConvertMs = 0.0;
     m_inputCapturedAt = {};
     m_completedCapturedAt = {};
     try {
@@ -766,6 +768,8 @@ void RlfnWorker::Stop() {
     m_inputCapturedAt = {};
     m_completedCapturedAt = {};
     m_completedMs = 0.0;
+    m_completedInferenceMs = 0.0;
+    m_completedOutputConvertMs = 0.0;
 }
 
 bool RlfnWorker::HasOutput() const {
@@ -838,6 +842,8 @@ bool RlfnWorker::TryTakeCompleted(
     uint32_t& inputHeight,
     std::string& error,
     double& workerMs,
+    double& inferenceMs,
+    double& outputConvertMs,
     std::chrono::steady_clock::time_point& capturedAt,
     std::vector<float>* recycledInputBuffer) {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -854,8 +860,12 @@ bool RlfnWorker::TryTakeCompleted(
     }
     error = std::move(m_completedError);
     workerMs = m_completedMs;
+    inferenceMs = m_completedInferenceMs;
+    outputConvertMs = m_completedOutputConvertMs;
     m_completedError.clear();
     m_completedMs = 0.0;
+    m_completedInferenceMs = 0.0;
+    m_completedOutputConvertMs = 0.0;
     m_hasOutput = false;
     return true;
 }
@@ -888,7 +898,11 @@ void RlfnWorker::ThreadMain() {
         std::string error;
         bool ok = runtime && runtime->Run(
             inputData, width, height, m_completedOutput, error);
+        const auto inferenceFinished = std::chrono::steady_clock::now();
+        const double inferenceMs = std::chrono::duration<double, std::milli>(
+            inferenceFinished - start).count();
 
+        const auto conversionStart = std::chrono::steady_clock::now();
         // Move the full NCHW-to-RGBA conversion off the render thread. The
         // renderer now only swaps this completed buffer and uploads it.
         if (ok) {
@@ -936,6 +950,9 @@ void RlfnWorker::ThreadMain() {
             }
         }
 
+        const double outputConvertMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - conversionStart).count();
+
         if (!ok) {
             m_completedRgba.clear();
             if (error.empty()) {
@@ -948,6 +965,8 @@ void RlfnWorker::ThreadMain() {
         lock.lock();
         m_completedError = std::move(error);
         m_completedMs = elapsedMs;
+        m_completedInferenceMs = inferenceMs;
+        m_completedOutputConvertMs = outputConvertMs;
         m_completedCapturedAt = capturedAt;
         m_hasInput = false;
         m_busy = false;
