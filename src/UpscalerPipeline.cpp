@@ -37,6 +37,7 @@ struct alignas(16) EasuConstants {
 struct alignas(16) RcasConstants {
     AU1 const0[4];
     AU1 outputSize[4];
+    AU1 viewport[4];
 };
 
 struct alignas(16) BilinearConstants {
@@ -100,6 +101,11 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
         !ShaderLibrary::CompileShader(ShaderLibrary::GetPresentHlsl(), "PSMain", "ps_5_0", nullptr, psBlob)) {
         return false;
     }
+    winrt::com_ptr<ID3DBlob> fusedRcasBlob;
+    if (!ShaderLibrary::CompileShader(
+            ShaderLibrary::GetPresentHlsl(), "PSMainRcas", "ps_5_0", nullptr, fusedRcasBlob)) {
+        LogInfo("Fused RCAS pixel shader unavailable; retaining the compute RCAS path.");
+    }
 
     HRESULT hr = m_device->CreateVertexShader(
         vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, m_presentVs.put());
@@ -113,6 +119,15 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
     if (FAILED(hr)) {
         LogError("CreatePixelShader(Present) failed: " + FormatHResult(hr));
         return false;
+    }
+    if (fusedRcasBlob) {
+        hr = m_device->CreatePixelShader(
+            fusedRcasBlob->GetBufferPointer(), fusedRcasBlob->GetBufferSize(), nullptr,
+            m_presentRcasPs.put());
+        if (FAILED(hr)) {
+            m_presentRcasPs = nullptr;
+            LogInfo("Fused RCAS pixel shader creation failed; using compute RCAS fallback.");
+        }
     }
 
     // Compute shaders (cs_5_0, no FP16)
@@ -167,7 +182,7 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t scalePermille) noexcept {
     if (targetWidth == 0 || targetHeight == 0 ||
         (modelScale != 2u && modelScale != 4u) ||
-        scalePermille == 0u || scalePermille > 1000u) {
+        scalePermille == 0u || scalePermille > 1500u) {
         return {};
     }
 
@@ -187,10 +202,48 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
             std::numeric_limits<uint32_t>::max()));
     };
 
-    return {
-        scaleEvenDimension(baseWidth),
-        scaleEvenDimension(baseHeight)
-    };
+    uint32_t width = scaleEvenDimension(baseWidth);
+    uint32_t height = scaleEvenDimension(baseHeight);
+
+    // Keep the native RLFN worker within its 1-megapixel input allocation guard.
+    // This matters when the output monitor is 1440p/4K and a quality profile is selected.
+    constexpr uint64_t kMaxModelInputPixels = 1024ull * 1024ull;
+    const uint64_t requestedPixels = static_cast<uint64_t>(width) * height;
+    if (requestedPixels > kMaxModelInputPixels) {
+        const double correction = std::sqrt(
+            static_cast<double>(kMaxModelInputPixels) /
+            static_cast<double>(requestedPixels));
+        width = std::max<uint32_t>(16u,
+            static_cast<uint32_t>(static_cast<double>(width) * correction) & ~1u);
+        height = std::max<uint32_t>(16u,
+            static_cast<uint32_t>(static_cast<double>(height) * correction) & ~1u);
+    }
+    return { width, height };
+}
+
+uint32_t ComputeRlfnSourceMatchedScalePermille(
+    uint32_t sourceWidth,
+    uint32_t sourceHeight,
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t modelScale,
+    uint32_t requestedScalePermille) noexcept {
+    if (sourceWidth == 0u || sourceHeight == 0u ||
+        targetWidth == 0u || targetHeight == 0u ||
+        (modelScale != 2u && modelScale != 4u)) {
+        return 0u;
+    }
+
+    const uint64_t sourceMatchedWidth =
+        static_cast<uint64_t>(sourceWidth) * modelScale * 1000ull / targetWidth;
+    const uint64_t sourceMatchedHeight =
+        static_cast<uint64_t>(sourceHeight) * modelScale * 1000ull / targetHeight;
+    const uint64_t sourceMatchedScale =
+        std::min(sourceMatchedWidth, sourceMatchedHeight);
+    const uint32_t requested = std::clamp(requestedScalePermille, 500u, 1500u);
+    const uint32_t sourceLimit = static_cast<uint32_t>(
+        std::clamp<uint64_t>(sourceMatchedScale, 500ull, 1500ull));
+    return std::min(requested, sourceLimit);
 }
 
 bool UpscalerPipeline::IsSourceFrameFresh(
@@ -218,10 +271,12 @@ bool UpscalerPipeline::InitializeRlfn(
     }
     m_rlfnMaxSourceFrameAge = maxSourceFrameAge;
     m_rlfnConsecutiveFailures = 0;
-    m_rlfnSlowResults = 0;
     m_rlfnQueuedSource = UINT64_MAX;
-    m_rlfnAdaptiveInputScalePermille = 1000u;
     m_rlfnDisabledForSession = false;
+    m_rlfnGpuInteropUnavailable = false;
+    m_rlfnGpuOutputNeedsRelease = false;
+    m_rlfnOutputCompletionFenceValue = 0;
+    m_rlfnNextInteropFenceValue = 1;
     if (!m_rlfnRuntime.Initialize(modelPath, provider, m_device)) {
         return false;
     }
@@ -307,9 +362,14 @@ bool UpscalerPipeline::EnsureWorkingTextures(uint32_t width, uint32_t height) {
     return true;
 }
 
-void UpscalerPipeline::NotifyNewSourceFrame() noexcept {
+void UpscalerPipeline::NotifyNewSourceFrame(
+    std::chrono::steady_clock::time_point capturedAt) noexcept {
     ++m_sourceSequence;
-    m_sourceChangedAt = std::chrono::steady_clock::now();
+    if (capturedAt.time_since_epoch().count() == 0) {
+        capturedAt = std::chrono::steady_clock::now();
+    }
+    m_sourceCapturedAt = capturedAt;
+    m_sourceChangedAt = capturedAt;
 }
 
 bool UpscalerPipeline::IsSourceStill() const noexcept {
@@ -342,10 +402,20 @@ double UpscalerPipeline::GetRlfnOutputAgeMs() const noexcept {
         std::chrono::steady_clock::now() - m_rlfnOutputTimestamp).count();
 }
 
+bool UpscalerPipeline::IsGpuResidentRlfnActive() const noexcept {
+    return !m_rlfnGpuInteropUnavailable && m_rlfnRuntime.IsGpuInteropConfigured();
+}
+
 void UpscalerPipeline::Shutdown() {
     m_gpuTimer.Shutdown();
     m_rlfnWorker.Stop();
     m_rlfnRuntime.Shutdown();
+    m_rlfnInteropFence11 = nullptr;
+    m_rlfnInteropContext4 = nullptr;
+    m_rlfnNextInteropFenceValue = 1;
+    m_rlfnOutputCompletionFenceValue = 0;
+    m_rlfnGpuOutputNeedsRelease = false;
+    m_rlfnGpuInteropUnavailable = false;
     m_rlfnInputUav = nullptr;
     m_rlfnInputSrv = nullptr;
     m_rlfnInputTex = nullptr;
@@ -365,11 +435,13 @@ void UpscalerPipeline::Shutdown() {
     m_hasRlfnOutput = false;
     m_rlfnOutputTimestamp = {};
     m_rlfnConsecutiveFailures = 0;
-    m_rlfnSlowResults = 0;
     m_rlfnQueuedSource = UINT64_MAX;
-    m_rlfnAdaptiveInputScalePermille = 1000u;
-    m_rlfnMaxSourceFrameAge = std::chrono::milliseconds(1000);
+    m_rlfnMaxSourceFrameAge = std::chrono::milliseconds(2500);
     m_rlfnDisabledForSession = false;
+    m_rlfnGpuInteropUnavailable = false;
+    m_rlfnGpuOutputNeedsRelease = false;
+    m_sourceChangedAt = {};
+    m_sourceCapturedAt = {};
 
     m_outputUav = nullptr;
     m_outputSrv = nullptr;
@@ -386,6 +458,7 @@ void UpscalerPipeline::Shutdown() {
     m_rcasCs = nullptr;
     m_easuCs = nullptr;
 
+    m_presentRcasPs = nullptr;
     m_presentPs = nullptr;
     m_presentVs = nullptr;
 
@@ -397,6 +470,7 @@ void UpscalerPipeline::Shutdown() {
     m_lastEasuSrcW = m_lastEasuSrcH = m_lastEasuDstW = m_lastEasuDstH = 0;
     m_lastBilinearW = m_lastBilinearH = 0;
     m_lastRcasW = m_lastRcasH = 0;
+    m_lastRcasViewportX = m_lastRcasViewportY = UINT32_MAX;
     m_lastRcasSharpness = -1.0f;
 }
 
@@ -488,6 +562,402 @@ bool UpscalerPipeline::RunBilinearPass(
     return true;
 }
 
+bool UpscalerPipeline::TryRunRlfnGpuInference(
+    ID3D11DeviceContext* context,
+    ID3D11ShaderResourceView* inputSrv,
+    uint32_t srcWidth,
+    uint32_t srcHeight,
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t profileScalePermille,
+    double& workerMs,
+    double& inferenceMs,
+    double& convertMs,
+    double& readbackMs,
+    double& uploadMs,
+    bool& outputUpdated,
+    bool& handled,
+    std::string& error) {
+    handled = false;
+    if (m_rlfnGpuInteropUnavailable ||
+        std::string(m_rlfnRuntime.GetProviderName()) != "DirectML") {
+        return false;
+    }
+
+    handled = true;
+    workerMs = 0.0;
+    inferenceMs = 0.0;
+    convertMs = 0.0;
+    readbackMs = 0.0;
+    uploadMs = 0.0;
+    outputUpdated = false;
+    error.clear();
+
+    if (!context || !inputSrv || srcWidth == 0 || srcHeight == 0 ||
+        targetWidth == 0 || targetHeight == 0) {
+        error = "GPU-resident RLFN received an invalid frame or D3D11 context.";
+        return m_hasRlfnOutput;
+    }
+
+    // A shared output texture remains owned by the display side while it is
+    // being sampled. Release it only after the source changes (or becomes
+    // stale), so the D3D12 worker cannot overwrite a frame still on screen.
+    if (m_rlfnGpuOutputNeedsRelease &&
+        m_rlfnOutputSource != m_sourceSequence) {
+        if (!m_rlfnInteropContext4 || !m_rlfnInteropFence11 ||
+            m_rlfnOutputCompletionFenceValue == 0) {
+            error = "GPU RLFN output ownership fence was lost.";
+            m_rlfnDisabledForSession = true;
+            m_hasRlfnOutput = false;
+            return false;
+        }
+        const HRESULT releaseHr = m_rlfnInteropContext4->Signal(
+            m_rlfnInteropFence11.get(), m_rlfnOutputCompletionFenceValue + 1u);
+        if (FAILED(releaseHr)) {
+            error = "Could not release the previous RLFN output texture to D3D12: " +
+                FormatHResult(releaseHr);
+            m_rlfnDisabledForSession = true;
+            m_hasRlfnOutput = false;
+            return false;
+        }
+        m_rlfnGpuOutputNeedsRelease = false;
+        m_rlfnOutputCompletionFenceValue = 0;
+        m_hasRlfnOutput = false;
+        m_rlfnOutputTimestamp = {};
+    }
+
+    uint32_t completedInputWidth = 0;
+    uint32_t completedInputHeight = 0;
+    std::chrono::steady_clock::time_point completedCapturedAt{};
+    uint64_t completedFenceValue = 0;
+    std::string workerError;
+    double completedWorkerMs = 0.0;
+    double completedInferenceMs = 0.0;
+    bool completedGpuThisCall = false;
+    if (m_rlfnWorker.TryTakeCompletedGpu(
+            completedInputWidth, completedInputHeight, workerError,
+            completedWorkerMs, completedInferenceMs,
+            completedCapturedAt, completedFenceValue)) {
+        workerMs = completedWorkerMs;
+        inferenceMs = completedInferenceMs;
+        completedGpuThisCall = true;
+        if (!workerError.empty()) {
+            ++m_rlfnConsecutiveFailures;
+            LogInfo("GPU-resident RLFN failed; switching to the retained CPU staging bridge: " +
+                workerError);
+            m_rlfnGpuInteropUnavailable = true;
+            m_rlfnGpuOutputNeedsRelease = false;
+            m_rlfnOutputCompletionFenceValue = 0;
+            m_rlfnQueuedSource = UINT64_MAX;
+            m_hasRlfnOutput = false;
+            m_rlfnOutputTimestamp = {};
+            m_rlfnInputUav = nullptr;
+            m_rlfnInputSrv = nullptr;
+            m_rlfnInputTex = nullptr;
+            m_rlfnOutputSrv = nullptr;
+            m_rlfnOutputTex = nullptr;
+            m_rlfnInteropFence11 = nullptr;
+            m_rlfnInteropContext4 = nullptr;
+            m_rlfnInputWidth = m_rlfnInputHeight = 0;
+            m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
+            error.clear();
+            handled = false;
+            return false;
+        }
+        m_rlfnConsecutiveFailures = 0;
+
+        if (completedFenceValue == 0 || !m_rlfnInteropContext4 ||
+            !m_rlfnInteropFence11) {
+            error = "GPU RLFN worker completed without a valid D3D11/D3D12 fence.";
+            m_rlfnDisabledForSession = true;
+            m_hasRlfnOutput = false;
+            return false;
+        }
+
+        if (m_rlfnInflightSource != m_sourceSequence ||
+            !IsSourceFrameFresh(
+                completedCapturedAt, std::chrono::steady_clock::now(),
+                m_rlfnMaxSourceFrameAge)) {
+            LogInfo("RLFN discarded an out-of-date GPU-resident result (source sequence " +
+                std::to_string(m_rlfnInflightSource) + ", latest sequence " +
+                std::to_string(m_sourceSequence) + ").");
+            m_hasRlfnOutput = false;
+            m_rlfnOutputTimestamp = {};
+            m_rlfnGpuOutputNeedsRelease = false;
+            m_rlfnOutputCompletionFenceValue = 0;
+        } else if (completedInputWidth == 0 || completedInputHeight == 0 ||
+                   completedInputWidth != m_rlfnInputWidth ||
+                   completedInputHeight != m_rlfnInputHeight) {
+            error = "GPU RLFN worker returned dimensions that do not match its shared tensor allocation.";
+            m_hasRlfnOutput = false;
+            m_rlfnGpuInteropUnavailable = true;
+            return false;
+        } else {
+            const HRESULT waitHr = m_rlfnInteropContext4->Wait(
+                m_rlfnInteropFence11.get(), completedFenceValue);
+            if (FAILED(waitHr)) {
+                error = "D3D11 could not wait for the GPU RLFN output texture: " +
+                    FormatHResult(waitHr);
+                m_rlfnDisabledForSession = true;
+                m_hasRlfnOutput = false;
+                return false;
+            }
+            m_hasRlfnOutput = true;
+            m_rlfnOutputTimestamp = completedCapturedAt;
+            m_rlfnOutputSource = m_rlfnInflightSource;
+            m_rlfnOutputCompletionFenceValue = completedFenceValue;
+            m_rlfnGpuOutputNeedsRelease = true;
+            outputUpdated = true;
+        }
+    }
+
+    // If a valid AI image is still the current source, keep displaying it.
+    // Do not resize/rebind its shared texture until a newer frame replaces it.
+    if (m_rlfnGpuOutputNeedsRelease &&
+        m_rlfnOutputSource == m_sourceSequence) {
+        return m_hasRlfnOutput;
+    }
+
+    if (!m_rlfnWorker.CanAcceptInput()) {
+        return m_hasRlfnOutput;
+    }
+
+    const uint32_t modelScale = m_rlfnRuntime.GetScale();
+    const uint32_t effectiveProfileScale = ComputeRlfnSourceMatchedScalePermille(
+        srcWidth, srcHeight, targetWidth, targetHeight,
+        modelScale, profileScalePermille);
+    const RlfnInputDimensions aiDimensions = ComputeRlfnInputDimensions(
+        targetWidth, targetHeight, modelScale, effectiveProfileScale);
+    const uint32_t aiWidth = aiDimensions.width;
+    const uint32_t aiHeight = aiDimensions.height;
+    if (aiWidth == 0 || aiHeight == 0) {
+        error = "GPU RLFN adaptive input sizing returned invalid dimensions.";
+        return m_hasRlfnOutput;
+    }
+
+    winrt::com_ptr<ID3D11Resource> sourceResource;
+    inputSrv->GetResource(sourceResource.put());
+    winrt::com_ptr<ID3D11Texture2D> sourceTexture;
+    if (!sourceResource ||
+        FAILED(sourceResource->QueryInterface(IID_PPV_ARGS(sourceTexture.put()))) ||
+        !sourceTexture) {
+        error = "GPU RLFN could not retrieve the captured D3D11 texture.";
+        return m_hasRlfnOutput;
+    }
+    D3D11_TEXTURE2D_DESC sourceDesc{};
+    sourceTexture->GetDesc(&sourceDesc);
+    if (sourceDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+        sourceDesc.Width < srcWidth || sourceDesc.Height < srcHeight ||
+        sourceDesc.SampleDesc.Count != 1) {
+        error = "GPU RLFN currently requires a single-sample BGRA8 capture texture.";
+        return m_hasRlfnOutput;
+    }
+
+    const uint64_t outputWidth64 = static_cast<uint64_t>(aiWidth) * modelScale;
+    const uint64_t outputHeight64 = static_cast<uint64_t>(aiHeight) * modelScale;
+    if (outputWidth64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        outputHeight64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+        error = "GPU RLFN shared output exceeds the D3D11 texture dimension limit.";
+        return m_hasRlfnOutput;
+    }
+    const uint32_t outputWidth = static_cast<uint32_t>(outputWidth64);
+    const uint32_t outputHeight = static_cast<uint32_t>(outputHeight64);
+
+    const auto fallbackToCpu = [this, &handled, &error](const std::string& reason) {
+        LogInfo("GPU-resident RLFN unavailable; using the CPU staging bridge: " + reason);
+        m_rlfnGpuInteropUnavailable = true;
+        m_rlfnInputUav = nullptr;
+        m_rlfnInputSrv = nullptr;
+        m_rlfnInputTex = nullptr;
+        m_rlfnOutputSrv = nullptr;
+        m_rlfnOutputTex = nullptr;
+        m_rlfnInteropFence11 = nullptr;
+        m_rlfnInteropContext4 = nullptr;
+        m_rlfnInputWidth = m_rlfnInputHeight = 0;
+        m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
+        m_rlfnOutputCompletionFenceValue = 0;
+        m_rlfnGpuOutputNeedsRelease = false;
+        m_hasRlfnOutput = false;
+        m_rlfnOutputTimestamp = {};
+        error.clear();
+        handled = false;
+        return false;
+    };
+
+    const bool dimensionsChanged =
+        m_rlfnInputWidth != aiWidth || m_rlfnInputHeight != aiHeight ||
+        m_rlfnOutputWidth != outputWidth || m_rlfnOutputHeight != outputHeight;
+    if (!m_rlfnRuntime.IsGpuInteropConfigured() || dimensionsChanged ||
+        !m_rlfnInputTex || !m_rlfnInputUav || !m_rlfnOutputTex ||
+        !m_rlfnOutputSrv || !m_rlfnInteropFence11 || !m_rlfnInteropContext4) {
+        if (m_rlfnGpuOutputNeedsRelease) {
+            // The old output is still current and visible. Reconfiguration is
+            // deferred until the source changes and its release fence is sent.
+            return m_hasRlfnOutput;
+        }
+
+        D3D11_FEATURE_DATA_D3D11_OPTIONS d3d11Options{};
+        const HRESULT featureSupportHr = m_device->CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS, &d3d11Options, sizeof(d3d11Options));
+        if (FAILED(featureSupportHr) || !d3d11Options.ExtendedResourceSharing) {
+            std::string reason =
+                "D3D11 adapter does not support ExtendedResourceSharing for shared UAV textures";
+            if (FAILED(featureSupportHr)) {
+                reason += " (" + FormatHResult(featureSupportHr) + ")";
+            }
+            return fallbackToCpu(reason + ".");
+        }
+
+        m_rlfnInputUav = nullptr;
+        m_rlfnInputSrv = nullptr;
+        m_rlfnInputTex = nullptr;
+        m_rlfnOutputSrv = nullptr;
+        m_rlfnOutputTex = nullptr;
+        m_rlfnInteropFence11 = nullptr;
+        m_rlfnInteropContext4 = nullptr;
+
+        D3D11_TEXTURE2D_DESC sharedInputDesc{};
+        sharedInputDesc.Width = aiWidth;
+        sharedInputDesc.Height = aiHeight;
+        sharedInputDesc.MipLevels = 1;
+        sharedInputDesc.ArraySize = 1;
+        sharedInputDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sharedInputDesc.SampleDesc.Count = 1;
+        sharedInputDesc.Usage = D3D11_USAGE_DEFAULT;
+        sharedInputDesc.BindFlags =
+            D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        // Use NT handles for cross-API sharing. The legacy SHARED bit marks
+        // the resource as shareable; synchronization is provided only by the
+        // shared ID3D11Fence below, not by a keyed mutex.
+        sharedInputDesc.MiscFlags =
+            D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+
+        HRESULT hr = m_device->CreateTexture2D(
+            &sharedInputDesc, nullptr, m_rlfnInputTex.put());
+        if (FAILED(hr)) {
+            error = "Could not create the shared RLFN input texture: " + FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+        hr = m_device->CreateShaderResourceView(
+            m_rlfnInputTex.get(), nullptr, m_rlfnInputSrv.put());
+        if (FAILED(hr)) {
+            error = "Could not create the shared RLFN input SRV: " + FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+        hr = m_device->CreateUnorderedAccessView(
+            m_rlfnInputTex.get(), nullptr, m_rlfnInputUav.put());
+        if (FAILED(hr)) {
+            error = "Could not create the shared RLFN input UAV: " + FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+
+        D3D11_TEXTURE2D_DESC sharedOutputDesc = sharedInputDesc;
+        sharedOutputDesc.Width = outputWidth;
+        sharedOutputDesc.Height = outputHeight;
+        hr = m_device->CreateTexture2D(
+            &sharedOutputDesc, nullptr, m_rlfnOutputTex.put());
+        if (FAILED(hr)) {
+            error = "Could not create the shared RLFN output texture: " + FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+        hr = m_device->CreateShaderResourceView(
+            m_rlfnOutputTex.get(), nullptr, m_rlfnOutputSrv.put());
+        if (FAILED(hr)) {
+            error = "Could not create the shared RLFN output SRV: " + FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+
+        winrt::com_ptr<ID3D11Device5> device11_5;
+        hr = m_device->QueryInterface(IID_PPV_ARGS(device11_5.put()));
+        if (FAILED(hr) || !device11_5) {
+            error = "The active D3D11 device does not expose shared fence support: " +
+                FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+        hr = context->QueryInterface(IID_PPV_ARGS(m_rlfnInteropContext4.put()));
+        if (FAILED(hr) || !m_rlfnInteropContext4) {
+            error = "The active D3D11 context does not expose fence synchronization: " +
+                FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+        hr = device11_5->CreateFence(
+            0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(m_rlfnInteropFence11.put()));
+        if (FAILED(hr) || !m_rlfnInteropFence11) {
+            error = "Could not create the shared RLFN synchronization fence: " +
+                FormatHResult(hr);
+            return fallbackToCpu(error);
+        }
+
+        if (!m_rlfnRuntime.ConfigureGpuInterop(
+                m_rlfnInputTex.get(), m_rlfnOutputTex.get(),
+                m_rlfnInteropFence11.get(), aiWidth, aiHeight, error)) {
+            return fallbackToCpu(error);
+        }
+
+        m_rlfnInputWidth = aiWidth;
+        m_rlfnInputHeight = aiHeight;
+        m_rlfnOutputWidth = outputWidth;
+        m_rlfnOutputHeight = outputHeight;
+        m_rlfnNextInteropFenceValue = 1;
+        m_rlfnOutputCompletionFenceValue = 0;
+        m_rlfnGpuOutputNeedsRelease = false;
+        m_hasRlfnOutput = false;
+        LogInfo("RLFN GPU-resident path enabled: D3D11 pre-downscale -> shared texture -> "
+            "D3D12 NCHW tensor conversion -> DirectML -> shared RGBA8 output.");
+    }
+
+    if (completedGpuThisCall) {
+        // Do not enqueue another producer signal until the freshly completed
+        // output has either been consumed or proven stale on a later source.
+        return m_hasRlfnOutput;
+    }
+    if (!m_rlfnWorker.CanAcceptInput() || !IsSourceStill() ||
+        m_rlfnQueuedSource == m_sourceSequence) {
+        return m_hasRlfnOutput;
+    }
+
+    if (m_sourceCapturedAt.time_since_epoch().count() == 0) {
+        m_sourceCapturedAt = std::chrono::steady_clock::now();
+        m_sourceChangedAt = m_sourceCapturedAt;
+    }
+    if (!IsSourceFrameFresh(
+            m_sourceCapturedAt, std::chrono::steady_clock::now(),
+            m_rlfnMaxSourceFrameAge)) {
+        m_rlfnQueuedSource = m_sourceSequence;
+        return m_hasRlfnOutput;
+    }
+    if (m_rlfnNextInteropFenceValue > std::numeric_limits<uint64_t>::max() - 3u) {
+        error = "GPU RLFN shared-fence timeline exhausted; disabling the GPU path for this session.";
+        m_rlfnGpuInteropUnavailable = true;
+        return m_hasRlfnOutput;
+    }
+
+    if (!RunBilinearPass(
+            context, inputSrv, m_rlfnInputUav.get(), aiWidth, aiHeight)) {
+        return fallbackToCpu("D3D11 pre-downscale pass failed.");
+    }
+
+    const uint64_t producerFenceValue = m_rlfnNextInteropFenceValue;
+    const HRESULT signalHr = m_rlfnInteropContext4->Signal(
+        m_rlfnInteropFence11.get(), producerFenceValue);
+    if (FAILED(signalHr)) {
+        return fallbackToCpu(
+            "D3D11 could not signal the input texture to D3D12: " + FormatHResult(signalHr));
+    }
+    context->Flush();
+
+    if (!m_rlfnWorker.SubmitGpu(
+            aiWidth, aiHeight, producerFenceValue, m_sourceCapturedAt)) {
+        return fallbackToCpu(
+            "worker rejected a frame after its producer fence was signaled.");
+    }
+
+    m_rlfnNextInteropFenceValue = producerFenceValue + 3u;
+    m_rlfnInflightSource = m_sourceSequence;
+    m_rlfnQueuedSource = m_sourceSequence;
+    return m_hasRlfnOutput;
+}
+
 bool UpscalerPipeline::RunRlfnInference(
     ID3D11DeviceContext* context,
     ID3D11ShaderResourceView* inputSrv,
@@ -495,13 +965,18 @@ bool UpscalerPipeline::RunRlfnInference(
     uint32_t srcHeight,
     uint32_t targetWidth,
     uint32_t targetHeight,
+    uint32_t profileScalePermille,
     double& workerMs,
+    double& inferenceMs,
+    double& convertMs,
     double& readbackMs,
     double& uploadMs,
     bool& outputUpdated,
     std::string& error) {
     error.clear();
     workerMs = 0.0;
+    inferenceMs = 0.0;
+    convertMs = 0.0;
     readbackMs = 0.0;
     uploadMs = 0.0;
     outputUpdated = false;
@@ -514,13 +989,27 @@ bool UpscalerPipeline::RunRlfnInference(
         return false;
     }
 
+    bool gpuHandled = false;
+    const bool gpuOutput = TryRunRlfnGpuInference(
+        context, inputSrv, srcWidth, srcHeight, targetWidth, targetHeight,
+        profileScalePermille, workerMs, inferenceMs, convertMs, readbackMs,
+        uploadMs, outputUpdated, gpuHandled, error);
+    if (gpuHandled) {
+        return gpuOutput;
+    }
+
     uint32_t completedInputWidth = 0;
     uint32_t completedInputHeight = 0;
     std::chrono::steady_clock::time_point completedCapturedAt{};
+    double completedInferenceMs = 0.0;
+    double completedConvertMs = 0.0;
     std::string workerError;
     if (m_rlfnWorker.TryTakeCompleted(
             m_rlfnRgba, completedInputWidth, completedInputHeight,
-            workerError, workerMs, completedCapturedAt, &m_rlfnInput)) {
+            workerError, workerMs, completedInferenceMs, completedConvertMs,
+            completedCapturedAt, &m_rlfnInput)) {
+        inferenceMs = completedInferenceMs;
+        convertMs = completedConvertMs;
         if (!workerError.empty()) {
             ++m_rlfnConsecutiveFailures;
             if (m_rlfnConsecutiveFailures >= 3u) {
@@ -534,17 +1023,33 @@ bool UpscalerPipeline::RunRlfnInference(
             return m_hasRlfnOutput;
         }
         m_rlfnConsecutiveFailures = 0;
-        // A device too slow for this model would stall the game whenever the
-        // image resumes moving: give up after three very slow results.
-        m_rlfnSlowResults = workerMs > kRlfnSlowInferenceMs ? m_rlfnSlowResults + 1u : 0u;
-        if (m_rlfnSlowResults >= 3u) {
-            m_rlfnDisabledForSession = true;
-            LogInfo("RLFN disabled for this session: inference is too slow on this GPU. Using FSR1.");
-            return false;
-        }
+
+        // Preserve the selected model-input quality. If the GPU cannot keep
+        // up, AI refreshes become less frequent; the live source still flows
+        // through FSR1 between AI results. Never silently reduce detail.
         // The picture changed while the model was running: drop the result
         // without paying for the upload.
         if (m_rlfnInflightSource != m_sourceSequence) {
+            LogInfo(
+                "RLFN dropped an out-of-date inference result (source sequence " +
+                std::to_string(m_rlfnInflightSource) + ", latest sequence " +
+                std::to_string(m_sourceSequence) + ").");
+            return m_hasRlfnOutput;
+        }
+        // A completed inference is only useful while its source capture is
+        // still recent. Source-sequence equality alone cannot detect a stalled
+        // WGC stream, because no newer sequence arrives while capture is stuck.
+        const auto completionNow = std::chrono::steady_clock::now();
+        if (!IsSourceFrameFresh(
+                completedCapturedAt, completionNow, m_rlfnMaxSourceFrameAge)) {
+            const double sourceAgeMs =
+                completedCapturedAt.time_since_epoch().count() == 0
+                ? -1.0
+                : std::chrono::duration<double, std::milli>(
+                    completionNow - completedCapturedAt).count();
+            LogInfo(
+                "RLFN discarded an inference result older than the capture-age limit (" +
+                std::to_string(sourceAgeMs) + " ms).");
             return m_hasRlfnOutput;
         }
         if (completedInputWidth == 0 || completedInputHeight == 0) {
@@ -636,8 +1141,11 @@ bool UpscalerPipeline::RunRlfnInference(
     }
 
     const uint32_t modelScale = m_rlfnRuntime.GetScale();
+    const uint32_t effectiveProfileScale = ComputeRlfnSourceMatchedScalePermille(
+        srcWidth, srcHeight, targetWidth, targetHeight,
+        modelScale, profileScalePermille);
     const RlfnInputDimensions aiDimensions = ComputeRlfnInputDimensions(
-        targetWidth, targetHeight, modelScale, m_rlfnAdaptiveInputScalePermille);
+        targetWidth, targetHeight, modelScale, effectiveProfileScale);
     const uint32_t aiWidth = aiDimensions.width;
     const uint32_t aiHeight = aiDimensions.height;
     if (aiWidth == 0 || aiHeight == 0) {
@@ -793,21 +1301,9 @@ bool UpscalerPipeline::RunRlfnInference(
         }
 
         if (newestReady) {
-            const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
-            try {
-                if (m_rlfnInput.size() != planeSize * 3u) {
-                    m_rlfnInput.resize(planeSize * 3u);
-                }
-            } catch (const std::bad_alloc&) {
-                error = "Not enough system memory to prepare the RLFN input tensor.";
-                for (auto& slot : m_rlfnReadbackSlots) {
-                    if (slot.pending && slot.sequence <= newestReady->sequence) {
-                        slot.pending = false;
-                        slot.capturedAt = {};
-                    }
-                }
-                return m_hasRlfnOutput;
-            }
+            const uint64_t consumedSequence = newestReady->sequence;
+            const auto capturedAt = newestReady->capturedAt;
+            const uint64_t consumedSource = newestReady->sourceSequence;
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
             const HRESULT mapHr = context->Map(
@@ -815,7 +1311,7 @@ bool UpscalerPipeline::RunRlfnInference(
             if (FAILED(mapHr) || !mapped.pData) {
                 error = "Could not map completed RLFN readback texture: " + FormatHResult(mapHr);
                 for (auto& slot : m_rlfnReadbackSlots) {
-                    if (slot.pending && slot.sequence <= newestReady->sequence) {
+                    if (slot.pending && slot.sequence <= consumedSequence) {
                         slot.pending = false;
                         slot.capturedAt = {};
                     }
@@ -823,21 +1319,22 @@ bool UpscalerPipeline::RunRlfnInference(
                 return m_hasRlfnOutput;
             }
 
-            const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
-            for (uint32_t y = 0; y < aiHeight; ++y) {
-                const auto* row = pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
-                for (uint32_t x = 0; x < aiWidth; ++x) {
-                    const std::size_t pixelIndex = static_cast<std::size_t>(y) * aiWidth + x;
-                    const std::size_t offset = static_cast<std::size_t>(x) * 4u;
-                    m_rlfnInput[pixelIndex] = static_cast<float>(row[offset]);
-                    m_rlfnInput[planeSize + pixelIndex] = static_cast<float>(row[offset + 1u]);
-                    m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset + 2u]);
-                }
-            }
+            std::string conversionError;
+            const bool converted = ConvertRlfnRgba8ToNchwFloat(
+                static_cast<const uint8_t*>(mapped.pData),
+                aiWidth, aiHeight, mapped.RowPitch,
+                m_rlfnInput, conversionError);
             context->Unmap(newestReady->stagingTexture.get(), 0);
-            const uint64_t consumedSequence = newestReady->sequence;
-            const auto capturedAt = newestReady->capturedAt;
-            const uint64_t consumedSource = newestReady->sourceSequence;
+            if (!converted) {
+                error = conversionError;
+                for (auto& slot : m_rlfnReadbackSlots) {
+                    if (slot.pending && slot.sequence <= consumedSequence) {
+                        slot.pending = false;
+                        slot.capturedAt = {};
+                    }
+                }
+                return m_hasRlfnOutput;
+            }
             for (auto& slot : m_rlfnReadbackSlots) {
                 if (slot.pending && slot.sequence <= consumedSequence) {
                     slot.pending = false;
@@ -865,6 +1362,21 @@ bool UpscalerPipeline::RunRlfnInference(
     // while the AI worker is busy. This saves GPU work on frames we will drop.
     if (m_rlfnWorker.CanAcceptInput() && IsSourceStill() &&
         m_rlfnQueuedSource != m_sourceSequence) {
+        // A capture may sit idle for a long time, but the source timestamp
+        // must not be refreshed just because we are now scheduling inference.
+        // Otherwise an old paused/menu frame could be treated as a fresh frame.
+        if (m_sourceCapturedAt.time_since_epoch().count() == 0) {
+            // Diagnostic/selftest callers can submit a source without going
+            // through CaptureSession; stamp that first synthetic frame once.
+            m_sourceCapturedAt = std::chrono::steady_clock::now();
+            m_sourceChangedAt = m_sourceCapturedAt;
+        }
+        const auto scheduleNow = std::chrono::steady_clock::now();
+        if (!IsSourceFrameFresh(
+                m_sourceCapturedAt, scheduleNow, m_rlfnMaxSourceFrameAge)) {
+            m_rlfnQueuedSource = m_sourceSequence;
+            return m_hasRlfnOutput;
+        }
         auto freeSlot = std::find_if(
             m_rlfnReadbackSlots.begin(), m_rlfnReadbackSlots.end(),
             [](const RlfnReadbackSlot& slot) { return !slot.pending; });
@@ -876,13 +1388,42 @@ bool UpscalerPipeline::RunRlfnInference(
             context->CopyResource(freeSlot->stagingTexture.get(), m_rlfnInputTex.get());
             context->End(freeSlot->completionQuery.get());
             freeSlot->sequence = ++m_rlfnReadbackSequence;
-            freeSlot->capturedAt = std::chrono::steady_clock::now();
+            freeSlot->capturedAt = m_sourceCapturedAt;
             freeSlot->pending = true;
             freeSlot->sourceSequence = m_sourceSequence;
             m_rlfnQueuedSource = m_sourceSequence;
         }
     }
     return m_hasRlfnOutput;
+}
+
+bool UpscalerPipeline::UpdateRcasConstants(
+    ID3D11DeviceContext* context,
+    uint32_t dstWidth,
+    uint32_t dstHeight,
+    float sharpnessStops,
+    uint32_t viewportX,
+    uint32_t viewportY) {
+    if (!context || !m_rcasCb || dstWidth == 0u || dstHeight == 0u) return false;
+    const float clampedStops = std::clamp(sharpnessStops, 0.0f, 2.0f);
+    if (dstWidth == m_lastRcasW && dstHeight == m_lastRcasH &&
+        viewportX == m_lastRcasViewportX && viewportY == m_lastRcasViewportY &&
+        std::fabs(clampedStops - m_lastRcasSharpness) <= 1e-4f) {
+        return true;
+    }
+    RcasConstants cb{};
+    FsrRcasCon(cb.const0, clampedStops);
+    cb.outputSize[0] = dstWidth;
+    cb.outputSize[1] = dstHeight;
+    cb.viewport[0] = viewportX;
+    cb.viewport[1] = viewportY;
+    if (!UpdateDynamicBuffer(context, m_rcasCb.get(), cb)) return false;
+    m_lastRcasW = dstWidth;
+    m_lastRcasH = dstHeight;
+    m_lastRcasSharpness = clampedStops;
+    m_lastRcasViewportX = viewportX;
+    m_lastRcasViewportY = viewportY;
+    return true;
 }
 
 bool UpscalerPipeline::RunRcasPass(
@@ -892,35 +1433,17 @@ bool UpscalerPipeline::RunRcasPass(
     uint32_t dstWidth,
     uint32_t dstHeight,
     float sharpnessStops) {
-    const float clampedStops = std::clamp(sharpnessStops, 0.0f, 2.0f);
-    if (dstWidth != m_lastRcasW || dstHeight != m_lastRcasH ||
-        std::fabs(clampedStops - m_lastRcasSharpness) > 1e-4f) {
-        RcasConstants cb{};
-        FsrRcasCon(cb.const0, clampedStops);
-        cb.outputSize[0] = dstWidth;
-        cb.outputSize[1] = dstHeight;
-        cb.outputSize[2] = 0;
-        cb.outputSize[3] = 0;
-
-        if (!UpdateDynamicBuffer(context, m_rcasCb.get(), cb)) {
-            return false;
-        }
-        m_lastRcasW = dstWidth;
-        m_lastRcasH = dstHeight;
-        m_lastRcasSharpness = clampedStops;
+    if (!UpdateRcasConstants(context, dstWidth, dstHeight, sharpnessStops, 0u, 0u)) {
+        return false;
     }
-
     ID3D11Buffer* cbs[1] = { m_rcasCb.get() };
     ID3D11ShaderResourceView* srvs[1] = { inputSrv };
     ID3D11UnorderedAccessView* uavs[1] = { outputUav };
-
     context->CSSetShader(m_rcasCs.get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, cbs);
     context->CSSetShaderResources(0, 1, srvs);
     context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-
     context->Dispatch(DivRoundUp(dstWidth, 16u), DivRoundUp(dstHeight, 16u), 1u);
-
     ID3D11ShaderResourceView* nullSrvs[1] = { nullptr };
     ID3D11UnorderedAccessView* nullUavs[1] = { nullptr };
     context->CSSetShaderResources(0, 1, nullSrvs);
@@ -940,6 +1463,8 @@ bool UpscalerPipeline::RenderFrame(
     const AppConfig& config,
     FrameTimings& timings) {
     timings.aiFrameProduced = false;
+    timings.aiInferenceMs = 0.0;
+    timings.aiConvertMs = 0.0;
     timings.aiReadbackMs = 0.0;
     timings.aiUploadMs = 0.0;
     const auto reportRenderFailure = [&](const char* stage) {
@@ -975,22 +1500,28 @@ bool UpscalerPipeline::RenderFrame(
 
     m_gpuTimer.BeginFrame(context);
 
-    // RLFN x2/x4 currently uses DirectML inference with an explicit D3D11 CPU
-    // staging bridge, then the existing GPU passes fit the model output to the
-    // presentation viewport. Until the first valid AI frame arrives (or when
-    // inference temporarily fails), keep FSR1 as a visible fallback.
+    // RLFN prefers the GPU-resident D3D11/D3D12/DirectML path and retains
+    // the asynchronous CPU staging bridge as a compatibility fallback. The
+    // model output is fitted to the fixed presentation viewport; FSR1 remains
+    // visible until a fresh AI result arrives or whenever inference falls back.
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Easu);
     bool upscaleOk = false;
     if (IsRlfnMode(config.mode)) {
         std::string aiError;
         double workerMs = 0.0;
+        double inferenceMs = 0.0;
+        double convertMs = 0.0;
         double readbackMs = 0.0;
         double uploadMs = 0.0;
         bool aiFrameProduced = false;
         const bool hasUsableOutput = RunRlfnInference(
             context, captureSrv, srcWidth, srcHeight, dstW, dstH,
-            workerMs, readbackMs, uploadMs, aiFrameProduced, aiError);
+            config.rlfnProfileInputScalePermille,
+            workerMs, inferenceMs, convertMs, readbackMs, uploadMs,
+            aiFrameProduced, aiError);
         timings.aiMs = workerMs;
+        timings.aiInferenceMs = inferenceMs;
+        timings.aiConvertMs = convertMs;
         timings.aiReadbackMs = readbackMs;
         timings.aiUploadMs = uploadMs;
         timings.aiFrameProduced = aiFrameProduced;
@@ -1030,12 +1561,24 @@ bool UpscalerPipeline::RenderFrame(
         return reportRenderFailure("upscale/EASU fallback pass");
     }
 
+    const bool useFusedRcas = config.enableSharpen && m_presentRcasPs;
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Rcas);
-    const bool rcasOk = !config.enableSharpen || RunRcasPass(
-        context, m_intermediateSrv.get(), m_outputUav.get(), dstW, dstH, config.sharpnessStops);
-    m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
+    const bool rcasOk = !config.enableSharpen || useFusedRcas ||
+        RunRcasPass(
+            context, m_intermediateSrv.get(), m_outputUav.get(), dstW, dstH,
+            config.sharpnessStops);
+    if (useFusedRcas &&
+        !UpdateRcasConstants(
+            context, dstW, dstH, config.sharpnessStops,
+            static_cast<uint32_t>(std::max(dstViewport.x, 0)),
+            static_cast<uint32_t>(std::max(dstViewport.y, 0)))) {
+        m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
+        m_gpuTimer.EndFrame(context, timings);
+        return reportRenderFailure("fused RCAS constant update");
+    }
 
     if (!rcasOk) {
+        m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
         m_gpuTimer.EndFrame(context, timings);
         return reportRenderFailure("RCAS sharpening pass");
     }
@@ -1061,14 +1604,22 @@ bool UpscalerPipeline::RenderFrame(
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     context->VSSetShader(m_presentVs.get(), nullptr, 0);
-    context->PSSetShader(m_presentPs.get(), nullptr, 0);
-
+    context->PSSetShader(
+        useFusedRcas ? m_presentRcasPs.get() : m_presentPs.get(), nullptr, 0);
     ID3D11ShaderResourceView* presentSrvs[1] = {
-        config.enableSharpen ? m_outputSrv.get() : m_intermediateSrv.get() };
+        config.enableSharpen && !useFusedRcas ? m_outputSrv.get() : m_intermediateSrv.get() };
     context->PSSetShaderResources(0, 1, presentSrvs);
     context->PSSetSamplers(0, 1, &m_linearClampSampler);
-
+    if (useFusedRcas) {
+        ID3D11Buffer* rcasCb[1] = { m_rcasCb.get() };
+        context->PSSetConstantBuffers(0, 1, rcasCb);
+    }
     context->Draw(3, 0);
+    if (useFusedRcas) {
+        ID3D11Buffer* nullCb[1] = { nullptr };
+        context->PSSetConstantBuffers(0, 1, nullCb);
+    }
+    m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
 
     // Unbind SRV after present.
     ID3D11ShaderResourceView* nullSrvs[1] = { nullptr };

@@ -6,6 +6,40 @@ project(ARS1
     LANGUAGES CXX
 )
 
+
+option(ARS1_ENABLE_ONNXRUNTIME "Build the native RLFN ONNX Runtime backend" OFF)
+set(ORT_ROOT "" CACHE PATH "Root of the extracted Microsoft.ML.OnnxRuntime.DirectML NuGet package")
+set(DML_ROOT "" CACHE PATH "Root of the extracted Microsoft.AI.DirectML NuGet package")
+
+if(ARS1_ENABLE_ONNXRUNTIME)
+    if(NOT WIN32 OR NOT ORT_ROOT OR NOT DML_ROOT)
+        message(FATAL_ERROR "ARS1_ENABLE_ONNXRUNTIME requires Windows, ORT_ROOT, and DML_ROOT.")
+    endif()
+    find_path(ARS1_ORT_INCLUDE_DIR onnxruntime_cxx_api.h
+        PATHS "${ORT_ROOT}/build/native/include"
+        PATH_SUFFIXES onnxruntime/core/session NO_DEFAULT_PATH)
+    find_path(ARS1_ORT_DML_INCLUDE_DIR dml_provider_factory.h
+        PATHS "${ORT_ROOT}/build/native/include" "${DML_ROOT}/include"
+        PATH_SUFFIXES onnxruntime/core/providers/dml NO_DEFAULT_PATH)
+    find_path(ARS1_DML_INCLUDE_DIR DirectML.h
+        PATHS "${DML_ROOT}/include" NO_DEFAULT_PATH)
+    find_library(ARS1_ORT_LIBRARY onnxruntime
+        PATHS "${ORT_ROOT}/runtimes/win-x64/native" NO_DEFAULT_PATH)
+    set(ARS1_ORT_RUNTIME_DIR "${ORT_ROOT}/runtimes/win-x64/native")
+    set(ARS1_DML_RUNTIME "${DML_ROOT}/bin/x64-win/DirectML.dll")
+    message(STATUS "RLFN ORT include: ${ARS1_ORT_INCLUDE_DIR}")
+    message(STATUS "RLFN ORT DML include: ${ARS1_ORT_DML_INCLUDE_DIR}")
+    message(STATUS "RLFN DirectML include: ${ARS1_DML_INCLUDE_DIR}")
+    message(STATUS "RLFN ONNX Runtime import library: ${ARS1_ORT_LIBRARY}")
+    if(NOT ARS1_ORT_INCLUDE_DIR OR NOT ARS1_ORT_DML_INCLUDE_DIR OR
+       NOT ARS1_DML_INCLUDE_DIR OR NOT ARS1_ORT_LIBRARY OR
+       NOT EXISTS "${ARS1_ORT_RUNTIME_DIR}/onnxruntime.dll" OR
+       NOT EXISTS "${ARS1_DML_RUNTIME}")
+        message(FATAL_ERROR "Could not locate ONNX Runtime / DirectML headers, libraries, or runtime DLLs. Check ORT_ROOT and DML_ROOT.")
+    endif()
+    file(GLOB ARS1_ORT_RUNTIME_DLLS "${ARS1_ORT_RUNTIME_DIR}/*.dll")
+endif()
+
 if(NOT WIN32)
     message(FATAL_ERROR "ARS1 requires Windows 10/11 (DirectX 11 + Windows.Graphics.Capture).")
 endif()
@@ -100,6 +134,9 @@ set(ARS1_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderLibrary.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/D3DInteropSelfTest.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PerformanceOverlay.cpp"
 )
 
 set(ARS1_HEADERS
@@ -111,6 +148,10 @@ set(ARS1_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderLibrary.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/DynamicResolution.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/D3DInteropSelfTest.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PerformanceOverlay.h"
 )
 
 add_executable(ARS1
@@ -156,6 +197,7 @@ endif()
 
 target_link_libraries(ARS1 PRIVATE
     d3d11
+    d3d12
     dxgi
     d3dcompiler
     magnification
@@ -165,7 +207,28 @@ target_link_libraries(ARS1 PRIVATE
     user32
     gdi32
     windowsapp
+    pdh
+    psapi
 )
+
+if(ARS1_ENABLE_ONNXRUNTIME)
+    target_compile_definitions(ARS1 PRIVATE ARS1_HAS_ONNXRUNTIME=1)
+    target_include_directories(ARS1 PRIVATE
+        "${ARS1_ORT_INCLUDE_DIR}"
+        "${ARS1_ORT_DML_INCLUDE_DIR}"
+        "${ARS1_DML_INCLUDE_DIR}")
+    target_link_libraries(ARS1 PRIVATE "${ARS1_ORT_LIBRARY}")
+    foreach(ort_dll IN LISTS ARS1_ORT_RUNTIME_DLLS)
+        add_custom_command(TARGET ARS1 POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${ort_dll}" "$<TARGET_FILE_DIR:ARS1>"
+            VERBATIM)
+    endforeach()
+    add_custom_command(TARGET ARS1 POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${ARS1_DML_RUNTIME}" "$<TARGET_FILE_DIR:ARS1>"
+        VERBATIM)
+endif()
 
 set_target_properties(ARS1 PROPERTIES
     OUTPUT_NAME "ARS1"

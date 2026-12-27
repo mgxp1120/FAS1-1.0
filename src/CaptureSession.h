@@ -7,9 +7,35 @@
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 namespace ars1 {
+
+constexpr bool IsCaptureFrameStalled(
+    int64_t lastFrameNs,
+    int64_t nowNs,
+    int64_t timeoutNs) noexcept {
+    return lastFrameNs > 0 && nowNs >= lastFrameNs && timeoutNs > 0 &&
+        nowNs - lastFrameNs >= timeoutNs;
+}
+
+// Validate a full-size WGC copy rectangle without unsigned overflow. A
+// partial source rectangle would leave the remainder of the destination with
+// undefined or previously copied pixels.
+constexpr bool IsCaptureCopyRegionValid(
+    uint32_t sourceWidth,
+    uint32_t sourceHeight,
+    uint32_t left,
+    uint32_t top,
+    uint32_t copyWidth,
+    uint32_t copyHeight) noexcept {
+    return sourceWidth > 0u && sourceHeight > 0u &&
+        copyWidth > 0u && copyHeight > 0u &&
+        left <= sourceWidth && top <= sourceHeight &&
+        copyWidth <= sourceWidth - left &&
+        copyHeight <= sourceHeight - top;
+}
 
 struct CapturedFrame {
     // Valid until ReleaseFrame() is called (or object goes out of scope).
@@ -17,6 +43,9 @@ struct CapturedFrame {
     ID3D11ShaderResourceView* srv = nullptr;
     uint32_t width = 0;
     uint32_t height = 0;
+    // Monotonic timestamp taken immediately after WGC frame acquisition.
+    // It remains attached to this image through async inference/presentation.
+    std::chrono::steady_clock::time_point capturedAt{};
 
     explicit operator bool() const { return srv != nullptr && width > 0 && height > 0; }
 };
@@ -41,18 +70,25 @@ public:
     // Auto-reset Win32 event signaled by FrameArrived (no D3D work runs on callback thread).
     HANDLE GetFrameEvent() const { return m_frameEvent; }
 
-    // Non-blocking acquire of the latest frame (pool size = 1).
-    // Returns false if no new frame is ready.
+    // Non-blocking acquire of the next queued WGC frame.
+    // The main loop drains this small queue and keeps only the newest capture.
     bool HasImage() const { return m_fallbackCopySrv != nullptr; }
     bool TryAcquireFrame(CapturedFrame& outFrame);
     void ReleaseFrame(CapturedFrame& frame);
+
+    bool RecoverIfStalled(std::chrono::steady_clock::duration silenceLimit);
 
     bool IsRunning() const { return m_running.load(std::memory_order_acquire); }
     bool IsTargetClosed() const { return m_targetClosed.load(std::memory_order_acquire); }
     HWND GetTargetHwnd() const { return m_targetHwnd; }
 
 private:
-    ID3D11ShaderResourceView* GetOrCreateSrvForTexture(ID3D11Texture2D* captureTex, uint32_t w, uint32_t h);
+    ID3D11ShaderResourceView* GetOrCreateSrvForTexture(
+        ID3D11Texture2D* captureTex,
+        uint32_t w,
+        uint32_t h,
+        uint32_t contentWidth,
+        uint32_t contentHeight);
     void ResetTextureCache();
 
     ID3D11Device* m_d3dDevice = nullptr;
@@ -68,10 +104,6 @@ private:
     bool m_hasFrameArrivedToken = false;
     bool m_hasClosedToken = false;
 
-    // Single-slot cache for zero per-frame allocations (frame pool buffer count is 1).
-    ID3D11Texture2D* m_cachedSourcePtr = nullptr;
-    winrt::com_ptr<ID3D11ShaderResourceView> m_cachedDirectSrv;
-
     // GPU-only fallback copy texture (used only if driver omits D3D11_BIND_SHADER_RESOURCE).
     winrt::com_ptr<ID3D11Texture2D> m_fallbackCopyTex;
     winrt::com_ptr<ID3D11ShaderResourceView> m_fallbackCopySrv;
@@ -85,6 +117,8 @@ private:
 
     std::atomic<bool> m_running{ false };
     std::atomic<bool> m_targetClosed{ false };
+    std::atomic<int64_t> m_lastFrameArrivedNs{ 0 };
+    int64_t m_lastRecoveryNs = 0;
 };
 
 } // namespace ars1
