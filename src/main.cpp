@@ -1255,7 +1255,7 @@ int main(int argc, char** argv) {
     ars1::PerformanceOverlay performanceOverlay;
     if (config.overlayLevel > 0 && !performanceOverlay.Initialize(
             ::GetModuleHandleW(nullptr), outputWindow.GetMonitorRect(),
-            d3d.GetAdapter3(), config.overlayLevel)) {
+            GetWindowProcessIdSafe(target.hwnd), config.overlayLevel)) {
         ars1::LogInfo("Performance overlay could not initialize; upscaling will continue without it.");
     }
 

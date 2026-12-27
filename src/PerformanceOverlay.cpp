@@ -39,7 +39,7 @@ PerformanceOverlay::~PerformanceOverlay() {
 }
 
 bool PerformanceOverlay::Initialize(
-    HINSTANCE instance, const RECT& monitorRect, IDXGIAdapter3* adapter,
+    HINSTANCE instance, const RECT& monitorRect, DWORD targetProcessId,
     uint32_t detailLevel) {
     Destroy();
     if (!instance || detailLevel == 0 || detailLevel > 3) return false;
@@ -48,7 +48,13 @@ bool PerformanceOverlay::Initialize(
     m_monitorRect = monitorRect;
     m_detailLevel = detailLevel;
     m_width = kOverlayWidth;
-    if (adapter) m_adapter.copy_from(adapter);
+    m_targetProcessId = targetProcessId;
+    m_targetProcess = ::OpenProcess(
+        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, targetProcessId);
+    if (!m_targetProcess && targetProcessId != 0) {
+        // Keep CPU/process-time metrics when a game's memory query is restricted.
+        m_targetProcess = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, targetProcessId);
+    }
 
     m_colorKeyBrush = ::CreateSolidBrush(kColorKey);
     m_titleFont = ::CreateFontW(
@@ -183,40 +189,46 @@ void PerformanceOverlay::InitializeGpuCounters() {
         return;
     }
 
-    constexpr wchar_t wildcard[] = L"\\GPU Engine(*)\\Utilization Percentage";
-    DWORD requiredChars = 0;
-    PDH_STATUS status = PdhExpandWildCardPathW(
-        nullptr, wildcard, nullptr, &requiredChars, 0);
-    if (status != PDH_MORE_DATA || requiredChars == 0) {
-        PdhCloseQuery(m_pdhQuery);
-        m_pdhQuery = nullptr;
-        return;
-    }
-
-    std::vector<wchar_t> paths(requiredChars + 2u, L'\0');
-    status = PdhExpandWildCardPathW(
-        nullptr, wildcard, paths.data(), &requiredChars, 0);
-    if (status != ERROR_SUCCESS) {
-        PdhCloseQuery(m_pdhQuery);
-        m_pdhQuery = nullptr;
-        return;
-    }
-
     const std::wstring processTag =
-        L"pid_" + std::to_wstring(::GetCurrentProcessId()) + L"_";
-    for (const wchar_t* path = paths.data(); *path; path += std::wcslen(path) + 1u) {
-        const std::wstring counterPath(path);
-        if (counterPath.find(processTag) == std::wstring::npos ||
-            counterPath.find(L"_engtype_3D)") == std::wstring::npos) {
-            continue;
-        }
-        PDH_HCOUNTER counter = nullptr;
-        if (PdhAddEnglishCounterW(m_pdhQuery, path, 0, &counter) == ERROR_SUCCESS && counter) {
-            m_gpu3dCounters.push_back(counter);
-        }
-    }
+        L"pid_" + std::to_wstring(m_targetProcessId) + L"_";
 
-    if (m_gpu3dCounters.empty()) {
+    const auto addMatchingCounters = [&](const wchar_t* wildcard,
+                                         std::vector<PDH_HCOUNTER>& destination,
+                                         bool require3D) {
+        DWORD requiredChars = 0;
+        PDH_STATUS status = PdhExpandWildCardPathW(
+            nullptr, wildcard, nullptr, &requiredChars, 0);
+        if (status != PDH_MORE_DATA || requiredChars == 0) return;
+
+        std::vector<wchar_t> paths(requiredChars + 2u, L'\0');
+        status = PdhExpandWildCardPathW(
+            nullptr, wildcard, paths.data(), &requiredChars, 0);
+        if (status != ERROR_SUCCESS) return;
+
+        for (const wchar_t* path = paths.data();
+             *path; path += std::wcslen(path) + 1u) {
+            const std::wstring counterPath(path);
+            if (counterPath.find(processTag) == std::wstring::npos) continue;
+            if (require3D && counterPath.find(L"_engtype_3D)") == std::wstring::npos) continue;
+
+            PDH_HCOUNTER counter = nullptr;
+            if (PdhAddEnglishCounterW(m_pdhQuery, path, 0, &counter) == ERROR_SUCCESS && counter) {
+                destination.push_back(counter);
+            }
+        }
+    };
+
+    // GPU Engine reports utilization per process/engine; use the busiest 3D
+    // engine belonging to the selected game rather than FAS1's own process.
+    addMatchingCounters(
+        L"\\GPU Engine(*)\\Utilization Percentage", m_gpu3dCounters, true);
+
+    // GPU Process Memory reports the selected game's dedicated allocation.
+    // Sum matching instances because drivers may expose more than one segment.
+    addMatchingCounters(
+        L"\\GPU Process Memory(*)\\Dedicated Usage", m_vramCounters, false);
+
+    if (m_gpu3dCounters.empty() && m_vramCounters.empty()) {
         PdhCloseQuery(m_pdhQuery);
         m_pdhQuery = nullptr;
         return;
@@ -226,7 +238,7 @@ void PerformanceOverlay::InitializeGpuCounters() {
 
 void PerformanceOverlay::SampleSystemMetrics() {
     FILETIME creation{}, exit{}, kernel{}, user{};
-    if (::GetProcessTimes(::GetCurrentProcess(), &creation, &exit, &kernel, &user)) {
+    if (m_targetProcess && ::GetProcessTimes(m_targetProcess, &creation, &exit, &kernel, &user)) {
         const uint64_t cpuTime = FileTimeToUint64(kernel) + FileTimeToUint64(user);
         const ULONGLONG nowTick = ::GetTickCount64();
         if (m_lastSampleTick != 0 && nowTick > m_lastSampleTick && cpuTime >= m_lastCpu100ns) {
@@ -244,27 +256,17 @@ void PerformanceOverlay::SampleSystemMetrics() {
 
     PROCESS_MEMORY_COUNTERS_EX memory{};
     memory.cb = sizeof(memory);
-    if (::GetProcessMemoryInfo(
-            ::GetCurrentProcess(),
+    if (m_targetProcess && ::GetProcessMemoryInfo(
+            m_targetProcess,
             reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
             sizeof(memory))) {
         m_ramMb = static_cast<uint64_t>(memory.WorkingSetSize / (1024ull * 1024ull));
         m_ramValid = true;
     }
 
-    if (m_adapter) {
-        DXGI_QUERY_VIDEO_MEMORY_INFO videoMemory{};
-        if (SUCCEEDED(m_adapter->QueryVideoMemoryInfo(
-                0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &videoMemory))) {
-            m_vramUsedMb = static_cast<uint64_t>(videoMemory.CurrentUsage / (1024ull * 1024ull));
-            m_vramBudgetMb = static_cast<uint64_t>(videoMemory.Budget / (1024ull * 1024ull));
-            m_vramValid = true;
-        }
-    }
 
     m_gpu3dPercent = -1.0;
-    if (m_pdhQuery && !m_gpu3dCounters.empty() &&
-        PdhCollectQueryData(m_pdhQuery) == ERROR_SUCCESS) {
+    if (m_pdhQuery && PdhCollectQueryData(m_pdhQuery) == ERROR_SUCCESS) {
         double busiestEngine = -1.0;
         for (PDH_HCOUNTER counter : m_gpu3dCounters) {
             PDH_FMT_COUNTERVALUE value{};
@@ -277,6 +279,23 @@ void PerformanceOverlay::SampleSystemMetrics() {
             }
         }
         if (busiestEngine >= 0.0) m_gpu3dPercent = std::clamp(busiestEngine, 0.0, 100.0);
+
+        uint64_t dedicatedBytes = 0;
+        bool hasDedicatedCounter = false;
+        for (PDH_HCOUNTER counter : m_vramCounters) {
+            PDH_FMT_COUNTERVALUE value{};
+            if (PdhGetFormattedCounterValue(
+                    counter, PDH_FMT_LARGE, nullptr, &value) == ERROR_SUCCESS &&
+                (value.CStatus == PDH_CSTATUS_VALID_DATA ||
+                 value.CStatus == PDH_CSTATUS_NEW_DATA) && value.largeValue >= 0) {
+                dedicatedBytes += static_cast<uint64_t>(value.largeValue);
+                hasDedicatedCounter = true;
+            }
+        }
+        if (hasDedicatedCounter) {
+            m_vramUsedMb = dedicatedBytes / (1024ull * 1024ull);
+            m_vramValid = true;
+        }
     }
 }
 
@@ -295,24 +314,23 @@ std::vector<std::wstring> PerformanceOverlay::BuildLines() const {
     if (m_detailLevel >= 2) {
         const std::wstring cpu = FormatOneDecimal(m_cpuPercent, L"%");
         const std::wstring gpu = FormatOneDecimal(m_gpu3dPercent, L"%");
-        lines.emplace_back(L"CPU do motor: " + cpu + L"    GPU 3D do motor: " + gpu);
+        lines.emplace_back(L"CPU do jogo: " + cpu + L"    GPU 3D do jogo: " + gpu);
     }
 
     if (m_detailLevel >= 3) {
         if (m_ramValid) {
-            std::swprintf(text, std::size(text), L"RAM do motor: %llu MB",
+            std::swprintf(text, std::size(text), L"RAM do jogo: %llu MB",
                           static_cast<unsigned long long>(m_ramMb));
         } else {
-            std::swprintf(text, std::size(text), L"RAM do motor: n/d");
+            std::swprintf(text, std::size(text), L"RAM do jogo: n/d");
         }
         lines.emplace_back(text);
 
         if (m_vramValid) {
-            std::swprintf(text, std::size(text), L"VRAM dedicada: %llu / %llu MB",
-                          static_cast<unsigned long long>(m_vramUsedMb),
-                          static_cast<unsigned long long>(m_vramBudgetMb));
+            std::swprintf(text, std::size(text), L"VRAM dedicada do jogo: %llu MB",
+                          static_cast<unsigned long long>(m_vramUsedMb));
         } else {
-            std::swprintf(text, std::size(text), L"VRAM dedicada: n/d");
+            std::swprintf(text, std::size(text), L"VRAM dedicada do jogo: n/d");
         }
         lines.emplace_back(text);
 
@@ -387,7 +405,12 @@ void PerformanceOverlay::Destroy() {
         m_pdhQuery = nullptr;
     }
     m_gpu3dCounters.clear();
-    m_adapter = nullptr;
+    m_vramCounters.clear();
+    if (m_targetProcess) {
+        ::CloseHandle(m_targetProcess);
+        m_targetProcess = nullptr;
+    }
+    m_targetProcessId = 0;
 
     if (m_classRegistered && m_instance) {
         ::UnregisterClassW(kOverlayClassName, m_instance);
@@ -407,7 +430,6 @@ void PerformanceOverlay::Destroy() {
     m_gpu3dPercent = -1.0;
     m_ramMb = 0;
     m_vramUsedMb = 0;
-    m_vramBudgetMb = 0;
     m_ramValid = false;
     m_vramValid = false;
     m_lastCpu100ns = 0;

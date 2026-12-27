@@ -13,7 +13,6 @@ D3D11Context::~D3D11Context() {
 void D3D11Context::Shutdown() {
     m_backBufferRtv = nullptr;
     m_swapChain = nullptr;
-    m_dxgiAdapter3 = nullptr;
     m_frameLatencyWaitableObject = nullptr;
     m_swapChainFlags = 0;
     m_linearClampSampler = nullptr;
@@ -89,10 +88,6 @@ bool D3D11Context::InitializeDeviceOnly() {
 
         winrt::com_ptr<IDXGIAdapter> adapter;
         if (SUCCEEDED(dxgiDevice1->GetAdapter(adapter.put()))) {
-            winrt::com_ptr<IDXGIAdapter3> adapter3;
-            if (SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.put())))) {
-                m_dxgiAdapter3.copy_from(adapter3.get());
-            }
             DXGI_ADAPTER_DESC desc{};
             if (SUCCEEDED(adapter->GetDesc(&desc))) {
                 LogInfo("GPU: " + ToUtf8(desc.Description));

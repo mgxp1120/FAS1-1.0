@@ -31,7 +31,7 @@ public:
     PerformanceOverlay& operator=(const PerformanceOverlay&) = delete;
 
     bool Initialize(HINSTANCE instance, const RECT& monitorRect,
-                    IDXGIAdapter3* adapter, uint32_t detailLevel);
+                    DWORD targetProcessId, uint32_t detailLevel);
     void Update(const PerformanceOverlayStats& stats);
     void Show();
     void Hide();
@@ -58,16 +58,17 @@ private:
     HFONT m_bodyFont = nullptr;
     HBRUSH m_colorKeyBrush = nullptr;
 
-    winrt::com_ptr<IDXGIAdapter3> m_adapter;
+    HANDLE m_targetProcess = nullptr;
+    DWORD m_targetProcessId = 0;
     PDH_HQUERY m_pdhQuery = nullptr;
     std::vector<PDH_HCOUNTER> m_gpu3dCounters;
+    std::vector<PDH_HCOUNTER> m_vramCounters;
 
     PerformanceOverlayStats m_stats{};
     double m_cpuPercent = -1.0;
     double m_gpu3dPercent = -1.0;
     uint64_t m_ramMb = 0;
     uint64_t m_vramUsedMb = 0;
-    uint64_t m_vramBudgetMb = 0;
     bool m_ramValid = false;
     bool m_vramValid = false;
 

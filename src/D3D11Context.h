@@ -29,7 +29,6 @@ public:
 
     HRESULT Present(bool useVSync);
     HANDLE GetFrameLatencyWaitableObject() const { return m_frameLatencyWaitableObject; }
-    IDXGIAdapter3* GetAdapter3() const { return m_dxgiAdapter3.get(); }
 
     ID3D11Device* GetDevice() const { return m_device.get(); }
     ID3D11DeviceContext* GetContext() const { return m_context.get(); }
@@ -53,7 +52,6 @@ private:
     winrt::com_ptr<ID3D11Device> m_device;
     winrt::com_ptr<ID3D11DeviceContext> m_context;
     winrt::com_ptr<IDXGIFactory2> m_dxgiFactory;
-    winrt::com_ptr<IDXGIAdapter3> m_dxgiAdapter3;
     winrt::com_ptr<IDXGISwapChain1> m_swapChain;
     HANDLE m_frameLatencyWaitableObject = nullptr; // Owned by DXGI; do not CloseHandle.
     UINT m_swapChainFlags = 0;
