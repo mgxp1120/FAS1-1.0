@@ -147,6 +147,13 @@ private:
         double& uploadMs,
         bool& outputUpdated,
         std::string& error);
+    bool UpdateRcasConstants(
+        ID3D11DeviceContext* context,
+        uint32_t dstWidth,
+        uint32_t dstHeight,
+        float sharpnessStops,
+        uint32_t viewportX,
+        uint32_t viewportY);
     bool RunRcasPass(
         ID3D11DeviceContext* context,
         ID3D11ShaderResourceView* inputSrv,
@@ -161,6 +168,7 @@ private:
     // Present pass
     winrt::com_ptr<ID3D11VertexShader> m_presentVs;
     winrt::com_ptr<ID3D11PixelShader> m_presentPs;
+    winrt::com_ptr<ID3D11PixelShader> m_presentRcasPs;
 
     // Compute passes (cs_5_0, no FP16)
     winrt::com_ptr<ID3D11ComputeShader> m_easuCs;
@@ -248,6 +256,8 @@ private:
     uint32_t m_lastBilinearH = 0;
     uint32_t m_lastRcasW = 0;
     uint32_t m_lastRcasH = 0;
+    uint32_t m_lastRcasViewportX = UINT32_MAX;
+    uint32_t m_lastRcasViewportY = UINT32_MAX;
     float m_lastRcasSharpness = -1.0f;
 };
 

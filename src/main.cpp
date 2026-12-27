@@ -1045,21 +1045,47 @@ bool ResizeTargetClientWindow(
     if (!::SetWindowPos(
             hwnd, nullptr, static_cast<int>(x), static_cast<int>(y),
             static_cast<int>(outerWidth), static_cast<int>(outerHeight),
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
-        error = "SetWindowPos failed while changing the game resolution: " +
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS)) {
+        error = "Could not queue the asynchronous game-window resize: " +
             ars1::FormatHResult(HRESULT_FROM_WIN32(::GetLastError()));
         return false;
     }
-
-    RECT resizedClient{};
-    if (!::GetClientRect(hwnd, &resizedClient) ||
-        resizedClient.right - resizedClient.left != static_cast<LONG>(clientWidth) ||
-        resizedClient.bottom - resizedClient.top != static_cast<LONG>(clientHeight)) {
-        error = "The game did not accept the requested client resolution.";
-        return false;
-    }
+    // The request is posted to the game-owned window thread. Never synchronously
+    // query for its completion from the render thread.
     return true;
 }
+
+bool HasTargetClientWindowSize(HWND hwnd, uint32_t width, uint32_t height) {
+    if (!hwnd || !::IsWindow(hwnd)) return false;
+    RECT client{};
+    return ::GetClientRect(hwnd, &client) &&
+        client.right - client.left == static_cast<LONG>(width) &&
+        client.bottom - client.top == static_cast<LONG>(height);
+}
+
+bool WaitForTargetClientWindowSize(
+    HWND hwnd, uint32_t width, uint32_t height,
+    std::chrono::milliseconds timeout, std::string& error) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    do {
+        if (!::IsWindow(hwnd)) {
+            error = "The game window closed while applying the initial resolution.";
+            return false;
+        }
+        if (HasTargetClientWindowSize(hwnd, width, height)) return true;
+        ::Sleep(10);
+    } while (std::chrono::steady_clock::now() < deadline);
+    error = "The game did not confirm the requested client resolution before the startup timeout.";
+    return false;
+}
+
+struct PendingDynamicResolutionResize {
+    bool active = false;
+    uint32_t scalePermille = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    std::chrono::steady_clock::time_point requestedAt{};
+};
 
 int Ask(const char* question, int max, int def) {
     std::cout << question << " [Enter = " << def << "]: " << std::flush;
@@ -1534,6 +1560,7 @@ int main(int argc, char** argv) {
     ars1::DynamicResolutionController dynamicResolution;
     uint32_t dynamicResolutionClientWidth = 0;
     uint32_t dynamicResolutionClientHeight = 0;
+    PendingDynamicResolutionResize pendingDynamicResize{};
     const uint32_t dynamicResolutionOutputWidth = outputWindow.GetWidth();
     const uint32_t dynamicResolutionOutputHeight = outputWindow.GetHeight();
     if (config.dynamicResolutionEnabled) {
@@ -1564,9 +1591,9 @@ int main(int argc, char** argv) {
             dynamicConfig.stepPermille = 50u;
             dynamicConfig.downscaleThresholdPermille = 920u;
             dynamicConfig.upscaleThresholdPermille = 980u;
-            dynamicConfig.downscaleConfirmSamples = 2u;
-            dynamicConfig.upscaleConfirmSamples = 5u;
-            dynamicConfig.changeCooldown = std::chrono::milliseconds(2500);
+            dynamicConfig.downscaleConfirmSamples = 3u;
+            dynamicConfig.upscaleConfirmSamples = 6u;
+            dynamicConfig.changeCooldown = std::chrono::milliseconds(3500);
 
             const uint32_t clampedInitialScale = std::clamp(
                 initialScale, dynamicConfig.minScalePermille, dynamicConfig.maxScalePermille);
@@ -1580,7 +1607,10 @@ int main(int argc, char** argv) {
                 (normalizedWidth != dynamicResolutionClientWidth ||
                  normalizedHeight != dynamicResolutionClientHeight)) {
                 initialSizeReady = ResizeTargetClientWindow(
-                    target.hwnd, normalizedWidth, normalizedHeight, resizeError);
+                    target.hwnd, normalizedWidth, normalizedHeight, resizeError) &&
+                    WaitForTargetClientWindowSize(
+                        target.hwnd, normalizedWidth, normalizedHeight,
+                        std::chrono::milliseconds(2000), resizeError);
             }
 
             if (!initialSizeReady || !dynamicResolution.Configure(
@@ -1682,7 +1712,7 @@ int main(int argc, char** argv) {
     uint64_t readbackSamples = 0;
     uint64_t uploadSamples = 0;
     ars1::FrameTimings timings{};
-    ID3D11ShaderResourceView* lastSrv = nullptr;
+    winrt::com_ptr<ID3D11ShaderResourceView> lastSrv;
     uint32_t lastW = 0, lastH = 0;
     bool shown = false;
     bool pendingRedraw = false;
@@ -1755,6 +1785,41 @@ int main(int argc, char** argv) {
             break;
         }
 
+        if (pendingDynamicResize.active) {
+            const auto resizePollNow = std::chrono::steady_clock::now();
+            if (HasTargetClientWindowSize(
+                    target.hwnd, pendingDynamicResize.width, pendingDynamicResize.height)) {
+                dynamicResolution.Commit(pendingDynamicResize.scalePermille, resizePollNow);
+                dynamicResolutionClientWidth = pendingDynamicResize.width;
+                dynamicResolutionClientHeight = pendingDynamicResize.height;
+                pendingDynamicResize = {};
+                lastSuccessfulPresent = {};
+                ars1::LogInfo(
+                    "Dynamic resolution confirmed by the game: " +
+                    std::to_string(dynamicResolutionClientWidth) + "x" +
+                    std::to_string(dynamicResolutionClientHeight) + " (" +
+                    std::to_string(dynamicResolution.GetCurrentScalePermille() / 10.0) +
+                    "%).");
+            } else if (resizePollNow - pendingDynamicResize.requestedAt >=
+                       std::chrono::seconds(5)) {
+                RECT actualClient{};
+                if (::GetClientRect(target.hwnd, &actualClient) &&
+                    actualClient.right > actualClient.left &&
+                    actualClient.bottom > actualClient.top) {
+                    dynamicResolutionClientWidth =
+                        static_cast<uint32_t>(actualClient.right - actualClient.left);
+                    dynamicResolutionClientHeight =
+                        static_cast<uint32_t>(actualClient.bottom - actualClient.top);
+                }
+                pendingDynamicResize = {};
+                dynamicResolution.Disable();
+                config.dynamicResolutionEnabled = false;
+                ars1::LogInfo(
+                    "Dynamic resolution disabled safely: the game did not confirm the "
+                    "queued resize within 5 seconds. The last displayed capture was kept.");
+            }
+        }
+
         // Drain the small WGC frame queue and keep only its newest image. The
         // capture path copies each acquired surface into an FAS1-owned texture,
         // so releasing intermediate frames is safe and prevents stale-frame lag.
@@ -1764,7 +1829,7 @@ int main(int argc, char** argv) {
             if (acquiredFramesThisPoll > 0) {
                 ++captureQueueDroppedFramesInWindow;
             }
-            lastSrv = frame.srv;
+            lastSrv.copy_from(frame.srv);
             lastW = frame.width;
             lastH = frame.height;
             pendingRedraw = true;
@@ -1773,8 +1838,6 @@ int main(int argc, char** argv) {
             ++acquiredFramesThisPoll;
             capture.ReleaseFrame(frame);
         }
-        if (!capture.HasImage()) lastSrv = nullptr;
-
         // A capture can arrive while we were waiting without the DXGI handle
         // in the wait set. Consume its signal only now that a redraw is pending.
         if (frameLatencyHandle && !waitForFrameSlot && pendingRedraw) {
@@ -1805,13 +1868,8 @@ int main(int argc, char** argv) {
                 shown = false;
             }
         } else {
-            // Run the capture watchdog even before the first image arrives.
-            // Otherwise a frame-pool stall during startup could never recover.
-            if (!pendingRedraw) {
-                // A still image sends no frames; a short timeout would keep
-                // recreating the capture pool on menus and pauses.
-                (void)capture.RecoverIfStalled(std::chrono::seconds(10));
-            }
+            // A quiet scene can legitimately stop producing WGC callbacks.
+            // Silence alone is not evidence that the capture frame pool is broken.
             if (lastSrv) {
                 if (!shown) {
                     outputWindow.Show();
@@ -1832,7 +1890,7 @@ int main(int argc, char** argv) {
                         warned = true;
                     }
                     const bool renderOk = pipeline.RenderFrame(
-                        d3d.GetContext(), lastSrv, lastW, lastH,
+                        d3d.GetContext(), lastSrv.get(), lastW, lastH,
                         d3d.GetBackBufferRtv(), d3d.GetSwapChainWidth(), d3d.GetSwapChainHeight(),
                         dstVp, config, timings);
                     if (renderOk) {
@@ -1909,9 +1967,10 @@ int main(int argc, char** argv) {
             const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
             const double aiFps = static_cast<double>(aiFramesInWindow) / elapsedSec;
 
-            if (dynamicResolution.IsEnabled() && !targetForeground) {
-                // Do not resize a background game while the user is working
-                // in another application; reset hysteresis samples instead.
+            if (dynamicResolution.IsEnabled() &&
+                (pendingDynamicResize.active || !targetForeground)) {
+                // Reset hysteresis while a resize is pending or the game is in
+                // the background. Apply only one confirmed transition at a time.
                 (void)dynamicResolution.Observe(0.0, now);
             } else if (dynamicResolution.IsEnabled()) {
                 RECT actualClient{};
@@ -1934,39 +1993,30 @@ int main(int argc, char** argv) {
                         const bool dimensionsValid = ars1::ComputeDynamicResolutionSize(
                             dynamicResolutionOutputWidth, dynamicResolutionOutputHeight,
                             nextScale, nextWidth, nextHeight);
-                        const bool resized = dimensionsValid && ResizeTargetClientWindow(
-                            target.hwnd, nextWidth, nextHeight, resizeError);
-                        if (resized) {
-                            dynamicResolution.Commit(nextScale, now);
-                            dynamicResolutionClientWidth = nextWidth;
-                            dynamicResolutionClientHeight = nextHeight;
-
-                            // WGC recreates its frame pool after the client size
-                            // changes. Never render through the old SRV in the gap.
-                            lastSrv = nullptr;
-                            lastW = 0;
-                            lastH = 0;
-                            pendingRedraw = false;
-                            lastSuccessfulPresent = {};
-                            // Bump the source sequence immediately so an RLFN
-                            // inference from the old window size cannot be shown
-                            // while WGC rebuilds its frame pool for the new size.
-                            pipeline.NotifyNewSourceFrame(now);
-
-                            ars1::LogInfo(
-                                "Dynamic resolution changed game client to " +
-                                std::to_string(nextWidth) + "x" +
-                                std::to_string(nextHeight) + " (" +
-                                std::to_string(nextScale / 10.0) +
-                                "%) after " + std::to_string(captureFps) +
-                                " captured FPS; target " +
-                                std::to_string(dynamicResolution.GetTargetFps()) + ".");
-                        } else {
+                        const bool resizeQueued = dimensionsValid &&
+                            ResizeTargetClientWindow(
+                                target.hwnd, nextWidth, nextHeight, resizeError);
+                        if (!resizeQueued) {
                             dynamicResolution.Disable();
                             config.dynamicResolutionEnabled = false;
                             ars1::LogInfo(
-                                "Dynamic resolution disabled: could not apply the next window size" +
+                                "Dynamic resolution disabled: could not queue the next window size" +
                                 (resizeError.empty() ? std::string(".") : ": " + resizeError));
+                        } else if (nextWidth == dynamicResolutionClientWidth &&
+                                   nextHeight == dynamicResolutionClientHeight) {
+                            dynamicResolution.Commit(nextScale, now);
+                        } else {
+                            pendingDynamicResize.active = true;
+                            pendingDynamicResize.scalePermille = nextScale;
+                            pendingDynamicResize.width = nextWidth;
+                            pendingDynamicResize.height = nextHeight;
+                            pendingDynamicResize.requestedAt = now;
+                            ars1::LogInfo(
+                                "Dynamic resolution resize queued asynchronously: " +
+                                std::to_string(nextWidth) + "x" +
+                                std::to_string(nextHeight) + " (" +
+                                std::to_string(nextScale / 10.0) +
+                                "%); waiting for the game to confirm it.");
                         }
                     }
                 }

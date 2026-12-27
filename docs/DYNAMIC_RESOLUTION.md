@@ -30,3 +30,14 @@ The target range accepted by the engine is 20–240 FPS; the launcher exposes co
 ## Measurement caveat
 
 A target is a control objective, not a guarantee. If the game is CPU-bound, capture cadence is limited by the display/capture path, or the game ignores window-size changes, reducing resolution may not reach the target. The performance overlay shows both FAS1 presentation FPS and WGC game-capture FPS so they are not confused.
+
+
+## Resize safety and frame continuity (December 2026)
+
+Window-size changes are queued with asynchronous window positioning, rather than synchronously waiting for the game-owned window procedure from the render thread. FAS1 commits the new scale only after the game confirms the requested client size over subsequent loop iterations. A request that is not confirmed within five seconds disables dynamic resolution without blocking the renderer.
+
+The renderer retains a COM reference to the last valid copied capture texture while Windows Graphics Capture rebuilds its frame pool for the new size. The old frame remains available until a new correctly sized capture replaces it. A quiet/static scene no longer triggers automatic frame-pool recreation: a lack of frame-arrival callbacks alone cannot distinguish a broken capture from an unchanged image.
+
+## Fused RCAS presentation
+
+When the optional fused pixel shader compiles, FAS1 applies the official FSR1 RCAS filter while drawing the final fullscreen triangle. This removes the standalone RCAS compute dispatch and avoids writing and re-reading a second full-resolution sharpening texture on the normal path. The previous compute path remains as a fallback. The change reduces dispatch and memory traffic; its actual FPS impact still depends on the GPU and must be measured on the target hardware.

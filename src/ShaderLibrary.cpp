@@ -181,6 +181,7 @@ bool ShaderLibrary::RunSelfTest() {
 
     checkCompile(GetPresentHlsl(), "VSMain", "vs_5_0");
     checkCompile(GetPresentHlsl(), "PSMain", "ps_5_0");
+    checkCompile(GetPresentHlsl(), "PSMainRcas", "ps_5_0");
     checkCompile(GetFsrEasuHlsl(), "CSMain", "cs_5_0");
     checkCompile(GetFsrRcasHlsl(), "CSMain", "cs_5_0");
     checkCompile(GetBilinearHlsl(), "CSMain", "cs_5_0");

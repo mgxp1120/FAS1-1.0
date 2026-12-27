@@ -37,6 +37,7 @@ struct alignas(16) EasuConstants {
 struct alignas(16) RcasConstants {
     AU1 const0[4];
     AU1 outputSize[4];
+    AU1 viewport[4];
 };
 
 struct alignas(16) BilinearConstants {
@@ -100,6 +101,11 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
         !ShaderLibrary::CompileShader(ShaderLibrary::GetPresentHlsl(), "PSMain", "ps_5_0", nullptr, psBlob)) {
         return false;
     }
+    winrt::com_ptr<ID3DBlob> fusedRcasBlob;
+    if (!ShaderLibrary::CompileShader(
+            ShaderLibrary::GetPresentHlsl(), "PSMainRcas", "ps_5_0", nullptr, fusedRcasBlob)) {
+        LogInfo("Fused RCAS pixel shader unavailable; retaining the compute RCAS path.");
+    }
 
     HRESULT hr = m_device->CreateVertexShader(
         vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, m_presentVs.put());
@@ -113,6 +119,15 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
     if (FAILED(hr)) {
         LogError("CreatePixelShader(Present) failed: " + FormatHResult(hr));
         return false;
+    }
+    if (fusedRcasBlob) {
+        hr = m_device->CreatePixelShader(
+            fusedRcasBlob->GetBufferPointer(), fusedRcasBlob->GetBufferSize(), nullptr,
+            m_presentRcasPs.put());
+        if (FAILED(hr)) {
+            m_presentRcasPs = nullptr;
+            LogInfo("Fused RCAS pixel shader creation failed; using compute RCAS fallback.");
+        }
     }
 
     // Compute shaders (cs_5_0, no FP16)
@@ -443,6 +458,7 @@ void UpscalerPipeline::Shutdown() {
     m_rcasCs = nullptr;
     m_easuCs = nullptr;
 
+    m_presentRcasPs = nullptr;
     m_presentPs = nullptr;
     m_presentVs = nullptr;
 
@@ -454,6 +470,7 @@ void UpscalerPipeline::Shutdown() {
     m_lastEasuSrcW = m_lastEasuSrcH = m_lastEasuDstW = m_lastEasuDstH = 0;
     m_lastBilinearW = m_lastBilinearH = 0;
     m_lastRcasW = m_lastRcasH = 0;
+    m_lastRcasViewportX = m_lastRcasViewportY = UINT32_MAX;
     m_lastRcasSharpness = -1.0f;
 }
 
@@ -1380,6 +1397,35 @@ bool UpscalerPipeline::RunRlfnInference(
     return m_hasRlfnOutput;
 }
 
+bool UpscalerPipeline::UpdateRcasConstants(
+    ID3D11DeviceContext* context,
+    uint32_t dstWidth,
+    uint32_t dstHeight,
+    float sharpnessStops,
+    uint32_t viewportX,
+    uint32_t viewportY) {
+    if (!context || !m_rcasCb || dstWidth == 0u || dstHeight == 0u) return false;
+    const float clampedStops = std::clamp(sharpnessStops, 0.0f, 2.0f);
+    if (dstWidth == m_lastRcasW && dstHeight == m_lastRcasH &&
+        viewportX == m_lastRcasViewportX && viewportY == m_lastRcasViewportY &&
+        std::fabs(clampedStops - m_lastRcasSharpness) <= 1e-4f) {
+        return true;
+    }
+    RcasConstants cb{};
+    FsrRcasCon(cb.const0, clampedStops);
+    cb.outputSize[0] = dstWidth;
+    cb.outputSize[1] = dstHeight;
+    cb.viewport[0] = viewportX;
+    cb.viewport[1] = viewportY;
+    if (!UpdateDynamicBuffer(context, m_rcasCb.get(), cb)) return false;
+    m_lastRcasW = dstWidth;
+    m_lastRcasH = dstHeight;
+    m_lastRcasSharpness = clampedStops;
+    m_lastRcasViewportX = viewportX;
+    m_lastRcasViewportY = viewportY;
+    return true;
+}
+
 bool UpscalerPipeline::RunRcasPass(
     ID3D11DeviceContext* context,
     ID3D11ShaderResourceView* inputSrv,
@@ -1387,35 +1433,17 @@ bool UpscalerPipeline::RunRcasPass(
     uint32_t dstWidth,
     uint32_t dstHeight,
     float sharpnessStops) {
-    const float clampedStops = std::clamp(sharpnessStops, 0.0f, 2.0f);
-    if (dstWidth != m_lastRcasW || dstHeight != m_lastRcasH ||
-        std::fabs(clampedStops - m_lastRcasSharpness) > 1e-4f) {
-        RcasConstants cb{};
-        FsrRcasCon(cb.const0, clampedStops);
-        cb.outputSize[0] = dstWidth;
-        cb.outputSize[1] = dstHeight;
-        cb.outputSize[2] = 0;
-        cb.outputSize[3] = 0;
-
-        if (!UpdateDynamicBuffer(context, m_rcasCb.get(), cb)) {
-            return false;
-        }
-        m_lastRcasW = dstWidth;
-        m_lastRcasH = dstHeight;
-        m_lastRcasSharpness = clampedStops;
+    if (!UpdateRcasConstants(context, dstWidth, dstHeight, sharpnessStops, 0u, 0u)) {
+        return false;
     }
-
     ID3D11Buffer* cbs[1] = { m_rcasCb.get() };
     ID3D11ShaderResourceView* srvs[1] = { inputSrv };
     ID3D11UnorderedAccessView* uavs[1] = { outputUav };
-
     context->CSSetShader(m_rcasCs.get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, cbs);
     context->CSSetShaderResources(0, 1, srvs);
     context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-
     context->Dispatch(DivRoundUp(dstWidth, 16u), DivRoundUp(dstHeight, 16u), 1u);
-
     ID3D11ShaderResourceView* nullSrvs[1] = { nullptr };
     ID3D11UnorderedAccessView* nullUavs[1] = { nullptr };
     context->CSSetShaderResources(0, 1, nullSrvs);
@@ -1533,12 +1561,24 @@ bool UpscalerPipeline::RenderFrame(
         return reportRenderFailure("upscale/EASU fallback pass");
     }
 
+    const bool useFusedRcas = config.enableSharpen && m_presentRcasPs;
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Rcas);
-    const bool rcasOk = !config.enableSharpen || RunRcasPass(
-        context, m_intermediateSrv.get(), m_outputUav.get(), dstW, dstH, config.sharpnessStops);
-    m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
+    const bool rcasOk = !config.enableSharpen || useFusedRcas ||
+        RunRcasPass(
+            context, m_intermediateSrv.get(), m_outputUav.get(), dstW, dstH,
+            config.sharpnessStops);
+    if (useFusedRcas &&
+        !UpdateRcasConstants(
+            context, dstW, dstH, config.sharpnessStops,
+            static_cast<uint32_t>(std::max(dstViewport.x, 0)),
+            static_cast<uint32_t>(std::max(dstViewport.y, 0)))) {
+        m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
+        m_gpuTimer.EndFrame(context, timings);
+        return reportRenderFailure("fused RCAS constant update");
+    }
 
     if (!rcasOk) {
+        m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
         m_gpuTimer.EndFrame(context, timings);
         return reportRenderFailure("RCAS sharpening pass");
     }
@@ -1564,14 +1604,22 @@ bool UpscalerPipeline::RenderFrame(
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     context->VSSetShader(m_presentVs.get(), nullptr, 0);
-    context->PSSetShader(m_presentPs.get(), nullptr, 0);
-
+    context->PSSetShader(
+        useFusedRcas ? m_presentRcasPs.get() : m_presentPs.get(), nullptr, 0);
     ID3D11ShaderResourceView* presentSrvs[1] = {
-        config.enableSharpen ? m_outputSrv.get() : m_intermediateSrv.get() };
+        config.enableSharpen && !useFusedRcas ? m_outputSrv.get() : m_intermediateSrv.get() };
     context->PSSetShaderResources(0, 1, presentSrvs);
     context->PSSetSamplers(0, 1, &m_linearClampSampler);
-
+    if (useFusedRcas) {
+        ID3D11Buffer* rcasCb[1] = { m_rcasCb.get() };
+        context->PSSetConstantBuffers(0, 1, rcasCb);
+    }
     context->Draw(3, 0);
+    if (useFusedRcas) {
+        ID3D11Buffer* nullCb[1] = { nullptr };
+        context->PSSetConstantBuffers(0, 1, nullCb);
+    }
+    m_gpuTimer.EndPass(context, GpuTimer::Pass::Rcas);
 
     // Unbind SRV after present.
     ID3D11ShaderResourceView* nullSrvs[1] = { nullptr };
