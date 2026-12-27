@@ -366,6 +366,9 @@ bool CaptureSession::TryAcquireFrame(CapturedFrame& outFrame) {
         if (!frame) {
             return false;
         }
+        // Stamp the frame at acquisition, not after its later GPU work. This
+        // timestamp travels with the exact image and is used to reject stale AI output.
+        const auto capturedAt = std::chrono::steady_clock::now();
 
         const auto contentSize = frame.ContentSize();
         if (contentSize.Width <= 0 || contentSize.Height <= 0) {
@@ -425,6 +428,7 @@ bool CaptureSession::TryAcquireFrame(CapturedFrame& outFrame) {
         outFrame.srv = srv;
         outFrame.width = w;
         outFrame.height = h;
+        outFrame.capturedAt = capturedAt;
         return true;
     } catch (const winrt::hresult_error& ex) {
         LogError("WinRT exception in TryAcquireFrame: " +
