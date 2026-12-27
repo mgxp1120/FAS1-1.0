@@ -301,16 +301,20 @@ Only the synthetic full-frame parity test overrides the limit to three minutes,
 because Microsoft Basic Render Driver can take tens of seconds per DirectML
 inference; the launcher/game path always uses the default one-second limit.
 
-When an output is repeatedly stale on a slower GPU, the pipeline reduces the
-model input resolution for subsequent inferences: 100% -> 66.7% -> 50% of the
-normal input dimensions. For a 1920x1080 x2 target this yields 960x540, then
-640x360, then 480x270. The dimension calculation is a shared helper covered
-by native tests for x2/x4 full, two-thirds and half-size inputs, plus invalid
-model-scale handling. The model output is fitted to the full presentation
-viewport with the existing GPU resampler. Each stale result is still discarded;
-adaptive scaling does not extend the freshness limit or permit old images to
-reappear. The selected adaptive scale is retained for the rest of that session
-to avoid oscillating resolution and quality between frames.
+When measured worker time reaches 900 ms, the pipeline reduces model input
+resolution for subsequent inferences in controlled steps: 100% -> 66.7% -> 50%
+of the normal input dimensions. For a 1920x1080 x2 target this yields 960x540,
+then 640x360, then 480x270. The same relative steps apply to x4. The scale
+decision is covered by native tests for slow, fast, minimum-size and invalid
+timing cases. If the source image is still available, the pipeline re-queues
+that same source at the lower input size rather than waiting for another
+capture event. The model output is fitted to the full presentation viewport
+with the existing GPU resampler, so a reduced input can visibly soften detail.
+Freshness checks remain unchanged and stale results are still discarded.
+The pipeline only disables RLFN after three exceptionally slow (>2 s) results
+at the minimum input size; it falls back to live FSR1 instead of blocking the
+game indefinitely. This adaptive policy is a measured quality/performance
+trade-off, not a zero-copy path or a guarantee of real-time inference.
 
 Pipeline failures emit a rate-limited `RenderFrame failed at ...` diagnostic
 with source and viewport dimensions. This distinguishes resource allocation,
