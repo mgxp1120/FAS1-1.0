@@ -956,7 +956,7 @@ bool RlfnRuntime::ConfigureGpuInterop(
         return false;
     }
 
-    const auto openSharedTexture = [this](
+    const auto openSharedTexture = [this, &error](
         ID3D11Texture2D* texture,
         winrt::com_ptr<ID3D12Resource>& resource,
         const char* label) -> bool {
