@@ -47,6 +47,8 @@ struct FrameTimings {
     double smaaMs = 0.0;
     double easuMs = 0.0;
     double aiMs = 0.0;
+    double aiInferenceMs = 0.0;
+    double aiConvertMs = 0.0;
     double aiReadbackMs = 0.0;
     double aiUploadMs = 0.0;
     double rcasMs = 0.0;
