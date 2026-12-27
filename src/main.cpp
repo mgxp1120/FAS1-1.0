@@ -1520,7 +1520,7 @@ int main(int argc, char** argv) {
             lastW = frame.width;
             lastH = frame.height;
             pendingRedraw = true;
-            pipeline.NotifyNewSourceFrame();
+            pipeline.NotifyNewSourceFrame(frame.capturedAt);
             ++captureFramesInWindow;
             ++acquiredFramesThisPoll;
             capture.ReleaseFrame(frame);
