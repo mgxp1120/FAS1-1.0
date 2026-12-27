@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
