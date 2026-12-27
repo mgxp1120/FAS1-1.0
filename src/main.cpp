@@ -86,6 +86,7 @@ void PrintUsage() {
         << "  ARS1.exe --list-windows              List capturable windows\n"
         << "  ARS1.exe --window <index|text>       Capture window by index or title substring\n"
         << "  ARS1.exe --mode quality|performance|rlfn|rlfn-x4  RLFN requires --experimental-rlfn\n"
+        << "  ARS1.exe --profile-scale <500..1500> RLFN profile input scale in permille\n"
         << "  ARS1.exe --sharpness <0.0..2.0>      RCAS sharpness in stops (0.0 = max, default 0.25)\n"
         << "  ARS1.exe --stretch                   Fill the screen (default keeps aspect ratio)\n"
         << "  ARS1.exe --resize <WxH>              Resize the game window before upscaling\n"
@@ -927,6 +928,14 @@ int main(int argc, char** argv) {
                 PrintUsage();
                 return 1;
             }
+        } else if (std::strcmp(arg, "--profile-scale") == 0 && i + 1 < argc) {
+            char* endPtr = nullptr;
+            const unsigned long value = std::strtoul(argv[++i], &endPtr, 10);
+            if (!endPtr || *endPtr != '\0' || value < 500ul || value > 1500ul) {
+                ars1::LogError("Invalid --profile-scale value (expected 500..1500 permille).");
+                return 1;
+            }
+            config.rlfnProfileInputScalePermille = static_cast<uint32_t>(value);
         } else if (std::strcmp(arg, "--sharpness") == 0 && i + 1 < argc) {
             char* endPtr = nullptr;
             const float val = std::strtof(argv[++i], &endPtr);
