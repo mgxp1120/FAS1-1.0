@@ -6,7 +6,6 @@
 #include <winrt/Windows.Graphics.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -70,7 +69,7 @@ public:
 
     // Non-blocking acquire of the latest frame (pool size = 1).
     // Returns false if no new frame is ready.
-    bool HasImage() const { return m_fallbackCopySrv != nullptr || m_cachedDirectSrvs[0] != nullptr || m_cachedDirectSrvs[1] != nullptr; }
+    bool HasImage() const { return m_fallbackCopySrv != nullptr; }
     bool TryAcquireFrame(CapturedFrame& outFrame);
     void ReleaseFrame(CapturedFrame& frame);
 
@@ -101,12 +100,6 @@ private:
     winrt::event_token m_closedToken{};
     bool m_hasFrameArrivedToken = false;
     bool m_hasClosedToken = false;
-
-    // Cache SRVs for both WGC frame-pool buffers so alternating source
-    // textures do not require a new view or a GPU copy every frame.
-    std::array<ID3D11Texture2D*, 2> m_cachedSourcePtrs{};
-    std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 2> m_cachedDirectSrvs{};
-    std::size_t m_nextDirectSrvSlot = 0;
 
     // GPU-only fallback copy texture (used only if driver omits D3D11_BIND_SHADER_RESOURCE).
     winrt::com_ptr<ID3D11Texture2D> m_fallbackCopyTex;
