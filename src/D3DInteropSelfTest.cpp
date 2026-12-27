@@ -194,6 +194,25 @@ bool RunD3DInteropSelfTest() {
         return false;
     }
 
+    winrt::com_ptr<ID3D12CommandAllocator> allocator12;
+    hr = device12->CreateCommandAllocator(
+        D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(allocator12.put()));
+    if (FAILED(hr)) {
+        LogError("D3D11/D3D12 interop selftest failed to create a D3D12 command allocator: " +
+                 FormatHResult(hr));
+        return false;
+    }
+
+    winrt::com_ptr<ID3D12GraphicsCommandList> list12;
+    hr = device12->CreateCommandList(
+        0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator12.get(), nullptr,
+        IID_PPV_ARGS(list12.put()));
+    if (FAILED(hr) || !list12) {
+        LogError("D3D11/D3D12 interop selftest failed to create a D3D12 compute command list: " +
+                 FormatHResult(hr));
+        return false;
+    }
+
     // Render into a regular D3D11 texture, then copy into the minimal
     // SRV-only shared texture before handing it to D3D12.
     constexpr FLOAT clearColor[4] = { 0.25f, 0.50f, 0.75f, 1.0f };
