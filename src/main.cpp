@@ -1595,6 +1595,10 @@ int main(int argc, char** argv) {
             dynamicConfig.upscaleConfirmSamples = 6u;
             dynamicConfig.changeCooldown = std::chrono::milliseconds(3500);
 
+            // Never enlarge a game that already starts below the quality-first
+            // floor. In that case, its current size becomes the session floor.
+            dynamicConfig.minScalePermille = std::min(
+                dynamicConfig.minScalePermille, initialScale);
             const uint32_t clampedInitialScale = std::clamp(
                 initialScale, dynamicConfig.minScalePermille, dynamicConfig.maxScalePermille);
             uint32_t normalizedWidth = 0;

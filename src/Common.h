@@ -45,7 +45,7 @@ struct AppConfig {
     bool showOverlay = true;        // Toggled by Ctrl+Shift+O while the engine is running
     bool dynamicResolutionEnabled = false;
     uint32_t dynamicResolutionTargetFps = 60;
-    uint32_t dynamicResolutionMinScalePermille = 835;
+    uint32_t dynamicResolutionMinScalePermille = 400;
 };
 
 struct FrameTimings {
