@@ -7,9 +7,18 @@
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 namespace ars1 {
+
+constexpr bool IsCaptureFrameStalled(
+    int64_t lastFrameNs,
+    int64_t nowNs,
+    int64_t timeoutNs) noexcept {
+    return lastFrameNs > 0 && nowNs >= lastFrameNs && timeoutNs > 0 &&
+        nowNs - lastFrameNs >= timeoutNs;
+}
 
 // Validate a full-size WGC copy rectangle without unsigned overflow. A
 // partial source rectangle would leave the remainder of the destination with
@@ -64,6 +73,8 @@ public:
     bool TryAcquireFrame(CapturedFrame& outFrame);
     void ReleaseFrame(CapturedFrame& frame);
 
+    bool RecoverIfStalled(std::chrono::steady_clock::duration silenceLimit);
+
     bool IsRunning() const { return m_running.load(std::memory_order_acquire); }
     bool IsTargetClosed() const { return m_targetClosed.load(std::memory_order_acquire); }
     HWND GetTargetHwnd() const { return m_targetHwnd; }
@@ -107,6 +118,8 @@ private:
 
     std::atomic<bool> m_running{ false };
     std::atomic<bool> m_targetClosed{ false };
+    std::atomic<int64_t> m_lastFrameArrivedNs{ 0 };
+    int64_t m_lastRecoveryNs = 0;
 };
 
 } // namespace ars1
