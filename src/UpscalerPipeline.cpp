@@ -318,9 +318,14 @@ bool UpscalerPipeline::EnsureWorkingTextures(uint32_t width, uint32_t height) {
     return true;
 }
 
-void UpscalerPipeline::NotifyNewSourceFrame() noexcept {
+void UpscalerPipeline::NotifyNewSourceFrame(
+    std::chrono::steady_clock::time_point capturedAt) noexcept {
     ++m_sourceSequence;
-    m_sourceChangedAt = std::chrono::steady_clock::now();
+    if (capturedAt.time_since_epoch().count() == 0) {
+        capturedAt = std::chrono::steady_clock::now();
+    }
+    m_sourceCapturedAt = capturedAt;
+    m_sourceChangedAt = capturedAt;
 }
 
 bool UpscalerPipeline::IsSourceStill() const noexcept {
@@ -379,6 +384,8 @@ void UpscalerPipeline::Shutdown() {
     m_rlfnQueuedSource = UINT64_MAX;
     m_rlfnMaxSourceFrameAge = std::chrono::milliseconds(2500);
     m_rlfnDisabledForSession = false;
+    m_sourceChangedAt = {};
+    m_sourceCapturedAt = {};
 
     m_outputUav = nullptr;
     m_outputSrv = nullptr;
@@ -882,6 +889,21 @@ bool UpscalerPipeline::RunRlfnInference(
     // while the AI worker is busy. This saves GPU work on frames we will drop.
     if (m_rlfnWorker.CanAcceptInput() && IsSourceStill() &&
         m_rlfnQueuedSource != m_sourceSequence) {
+        // A capture may sit idle for a long time, but the source timestamp
+        // must not be refreshed just because we are now scheduling inference.
+        // Otherwise an old paused/menu frame could be treated as a fresh frame.
+        if (m_sourceCapturedAt.time_since_epoch().count() == 0) {
+            // Diagnostic/selftest callers can submit a source without going
+            // through CaptureSession; stamp that first synthetic frame once.
+            m_sourceCapturedAt = std::chrono::steady_clock::now();
+            m_sourceChangedAt = m_sourceCapturedAt;
+        }
+        const auto scheduleNow = std::chrono::steady_clock::now();
+        if (!IsSourceFrameFresh(
+                m_sourceCapturedAt, scheduleNow, m_rlfnMaxSourceFrameAge)) {
+            m_rlfnQueuedSource = m_sourceSequence;
+            return m_hasRlfnOutput;
+        }
         auto freeSlot = std::find_if(
             m_rlfnReadbackSlots.begin(), m_rlfnReadbackSlots.end(),
             [](const RlfnReadbackSlot& slot) { return !slot.pending; });
@@ -893,7 +915,7 @@ bool UpscalerPipeline::RunRlfnInference(
             context->CopyResource(freeSlot->stagingTexture.get(), m_rlfnInputTex.get());
             context->End(freeSlot->completionQuery.get());
             freeSlot->sequence = ++m_rlfnReadbackSequence;
-            freeSlot->capturedAt = std::chrono::steady_clock::now();
+            freeSlot->capturedAt = m_sourceCapturedAt;
             freeSlot->pending = true;
             freeSlot->sourceSequence = m_sourceSequence;
             m_rlfnQueuedSource = m_sourceSequence;
