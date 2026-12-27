@@ -1,21 +1,24 @@
 # RLFN real-time backend: integration design
 
-Status: partial native integration exists for diagnostics. This document does
-not claim that the RLFN path is release-ready or that real-time performance
-has been demonstrated.
+Status: an experimental GPU-resident DirectML route is now wired into the live
+pipeline, with the CPU staging path retained as a compatibility fallback.
+Compilation, pixel parity, resize/device-loss recovery, and physical AMD
+validation remain acceptance gates. Release readiness and real-time performance
+have not been demonstrated.
 
 ## Current FAS1 path
 
-The current capture path supplies an ID3D11ShaderResourceView from
+The capture path supplies an ID3D11ShaderResourceView from
 Windows.Graphics.Capture. UpscalerPipeline::RenderFrame runs FSR EASU or Bilinear,
-optionally runs RCAS, then presents a D3D11 texture. The RLFN branch reads the
-model-declared spatial scale from ONNX metadata: RLFN-S x2 uses approximately
-half the target dimensions, while RLFN NTIRE x4 uses approximately one quarter.
-It downsamples on D3D11, schedules a bounded asynchronous staging readback,
-submits the reduced tensor to a resident ONNX Runtime DirectML worker, uploads
-the completed model output, and presents it through the same D3D11 pipeline.
-The launcher exposes both modes as explicitly experimental choices; neither
-has performance validation on the target RX 560.
+optionally runs RCAS, then presents a D3D11 texture. For DirectML, FAS1 now
+attempts the GPU-resident route: D3D11 downsamples into an NT-shared RGBA8
+texture, D3D12 converts it into an NCHW float buffer, DirectML runs on that
+external buffer, and D3D12 converts the result into a second shared RGBA8
+texture for D3D11 presentation. Shared fences transfer ownership between the
+two APIs. If shared-resource or fence setup is unsupported, the retained CPU
+staging bridge is used instead. The CPU execution provider continues to use
+the CPU bridge. Both RLFN models remain experimental and have no performance
+validation on the target RX 560.
 
 RLFN cannot be dropped into an HLSL compute-shader slot. It is a convolutional
 neural network exported as an ONNX graph and needs an inference runtime.
@@ -106,23 +109,34 @@ upload-call time, AI output age and game Present FPS before and after. Keep the
 change only if it improves frame-time consistency or reduces CPU contention
 without regressing inference throughput.
 
-## Next high-impact optimization: GPU-resident tensor path
+## GPU-resident tensor path: live experimental implementation
 
-The largest known avoidable cost is still the CPU staging bridge:
-D3D11 downscale -> staging readback -> CPU BGRA-to-NCHW float conversion ->
-DirectML inference -> CPU NCHW-to-RGBA conversion -> D3D11 texture upload.
-The next architectural step is to preprocess into a shared D3D12 tensor
-resource, bind that resource directly to DirectML, and make the output
-presentable to D3D11 without a CPU round-trip. This requires explicit
-D3D11/D3D12 shared-resource ownership, queue/fence synchronization, resource
-state transitions, persistent allocations, and validation on physical AMD
-hardware. It must not be approximated by wrapping the WGC capture surface
-directly: its lifetime and shareability are not guaranteed.
+The DirectML path now has a live shared-resource route rather than only an
+interop diagnostic. It does not wrap the WGC surface directly; it downsamples
+that capture into dedicated, single-mip D3D11 NT-shared RGBA8 resources.
 
-Do not remove the current staging fallback until the GPU-resident route passes
-pixel-parity, device-loss, resize, repeated-frame, and physical RX 560 tests.
-Report stage timings independently so the optimization target is demonstrated,
-not assumed.
+1. D3D11 pre-downscales the current capture into a dedicated shared input
+   texture and signals the shared fence.
+2. The DirectML worker's D3D12 compute queue waits for that producer value and
+   converts RGBA8 into planar NCHW RGB float32 values in a persistent default-
+   heap tensor buffer.
+3. The existing DirectML external-resource binding runs inference on that
+   D3D12 buffer and writes the model output into a second GPU tensor buffer.
+4. D3D12 compute converts the output tensor into a shared RGBA8 texture.
+5. A completion fence lets D3D11 consume the output. A display-side release
+   value prevents D3D12 from overwriting the texture while the renderer is
+   still presenting that source image.
+6. The worker is single-flight and carries the original capture timestamp and
+   source sequence. Old results are discarded. The CPU staging route remains
+   available when shared resource/fence setup is unsupported.
+
+The active route avoids per-frame staging Map, CPU RGBA-to-NCHW packing, CPU
+NCHW-to-RGBA conversion, and D3D11 output upload. It is GPU-resident, but not
+fully asynchronous: Ort::Session::Run and the worker completion wait may still
+synchronize the CPU. The route is not release-ready until CI compilation,
+shared-texture runtime behavior, numerical parity, repeated-frame ownership,
+resize/device-loss recovery, and physical RX 560 tests pass. Keep the CPU
+fallback until those acceptance gates are complete.
 
 ## Runtime design decision
 
@@ -205,7 +219,15 @@ https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
 
 ## Implemented RLFN frame path and validation status
 
-The current render integration is a correctness-first CPU staging bridge:
+## Live render path and CPU compatibility fallback
+
+When DirectML shared-resource setup succeeds, the live path follows the
+GPU-resident sequence described above. No frame-sized CPU tensor or RGBA
+buffer is produced on that route. The shared output flows into the existing
+viewport fit, optional RCAS, and D3D11 presentation stages.
+
+The CPU staging bridge remains the compatibility route for the CPU execution
+provider and for DirectML devices whose shared texture/fence setup fails:
 
 1. D3D11 bilinear prepass downsamples the captured frame to approximately one
    quarter of the output viewport (480x270 for a 1920x1080 target).
@@ -407,9 +429,9 @@ shared-texture interoperability on the RX 560.
 
 1. Run the packaged build on the RX 560 with a current AMD driver and confirm
    DirectML is using the intended AMD adapter.
-2. Verify the actual D3D11/D3D12 shared-texture and shared-fence test on that
-   physical adapter. The current game path does not yet depend on zero-copy
-   shared textures, but this remains necessary before replacing CPU staging.
+2. Verify the actual D3D11/D3D12 shared-texture, tensor conversion, and shared-
+   fence path on that physical adapter. The live DirectML route now depends on
+   this interop, so failure must trigger the retained CPU staging fallback.
 3. Test Windows.Graphics.Capture against several real games in windowed and
    borderless modes, with resize/minimize/restore. Protected windows, exclusive
    fullscreen, anti-cheat restrictions, and unsupported HDR formats can limit
@@ -418,20 +440,21 @@ shared-texture interoperability on the RX 560.
    presentation latency separately; record frame cadence, dropped frames, and
    memory use.
 5. Test static and moving 3D scenes for visual artifacts, flicker, and stability.
-6. Consider GPU-resident D3D11/D3D12 sharing, tiling, or a different provider
-   only after measuring the current pipeline and validating numerical quality.
+6. The GPU-resident bridge is now implemented. Consider tiling or a different
+   provider only after measuring it and validating numerical quality.
 7. Do not advertise 60 FPS or comparable performance to dedicated upscalers
    until the target GPU demonstrates it in end-to-end testing.
 
 ### GPU-resident interop validation milestone
 
-The D3D11/D3D12 interop selftest now compiles and dispatches a real D3D12
-compute shader against a D3D11-created NT-shared RGBA8 texture with UAV
-capability. It verifies the D3D11-to-D3D12 producer fence, the D3D12 compute
-write, the D3D12-to-D3D11 completion fence, and the resulting pixel values
-read back by D3D11. This validates the cross-API compute/write ownership
-handoff needed by the future live bridge; it does not claim that the RLFN
-worker already uses shared GPU tensors.
+The D3D11/D3D12 interop selftest compiles and dispatches a D3D12 compute
+shader against a D3D11-created NT-shared RGBA8 texture with UAV capability.
+It verifies producer and completion fence handoff and checks the resulting
+pixel values on D3D11. The live DirectML pipeline now uses the same class of
+shared-texture/fence bridge for RGBA-to-NCHW conversion, DirectML external-
+resource inference, and NCHW-to-RGBA conversion. This moves CPU staging to
+compatibility-fallback status; it does not yet establish the live path's
+correctness on AMD hardware.
 
 The next live-path stages are: (1) D3D11 downscale into a shared texture,
 (2) D3D12 compute conversion from RGBA texture to planar NCHW float buffer,
