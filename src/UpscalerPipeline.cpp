@@ -547,6 +547,16 @@ bool UpscalerPipeline::RunRlfnInference(
         if (m_rlfnInflightSource != m_sourceSequence) {
             return m_hasRlfnOutput;
         }
+        // A completed inference is only useful while its source capture is
+        // still recent. Source-sequence equality alone cannot detect a stalled
+        // WGC stream, because no newer sequence arrives while capture is stuck.
+        if (!IsSourceFrameFresh(
+                completedCapturedAt,
+                std::chrono::steady_clock::now(),
+                m_rlfnMaxSourceFrameAge)) {
+            LogInfo("RLFN discarded a completed inference result whose source frame exceeded the freshness limit.");
+            return m_hasRlfnOutput;
+        }
         if (completedInputWidth == 0 || completedInputHeight == 0) {
             error = "RLFN worker returned invalid output dimensions.";
             return m_hasRlfnOutput;
