@@ -1334,7 +1334,6 @@ int main(int argc, char** argv) {
 
     HANDLE frameLatencyHandle = config.useVSync ? d3d.GetFrameLatencyWaitableObject() : nullptr;
     HANDLE waitHandles[2] = { capture.GetFrameEvent(), frameLatencyHandle };
-    const DWORD waitHandleCount = frameLatencyHandle ? 2u : 1u;
     auto fpsWindowStart = std::chrono::steady_clock::now();
     uint64_t framesInWindow = 0;
     uint64_t captureFramesInWindow = 0;
@@ -1369,13 +1368,20 @@ int main(int argc, char** argv) {
 
     while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed() &&
            (!g_externalStopEvent || ::WaitForSingleObject(g_externalStopEvent, 0) != WAIT_OBJECT_0)) {
+        // Only include the DXGI event while a frame is pending. Its auto-reset
+        // signal must not be consumed while idle, otherwise it can spin or
+        // leave the next actual frame waiting for a signal that was already used.
+        const bool waitForFrameSlot = frameLatencyHandle && pendingRedraw;
+        const DWORD waitHandleCount = waitForFrameSlot ? 2u : 1u;
         const DWORD waitResult = ::MsgWaitForMultipleObjects(
             waitHandleCount, waitHandles, FALSE, 4, QS_ALLINPUT);
-        // When VSync is enabled, wait for DXGI's one-frame queue slot before
-        // doing expensive capture processing and submitting another frame.
+        if (waitForFrameSlot && waitResult == WAIT_FAILED) {
+            ars1::LogInfo("DXGI frame-latency wait failed; falling back to standard VSync pacing.");
+            frameLatencyHandle = nullptr;
+        }
         const bool frameSlotReady = !frameLatencyHandle ||
-            waitResult == WAIT_OBJECT_0 + 1u ||
-            ::WaitForSingleObject(frameLatencyHandle, 0) == WAIT_OBJECT_0;
+            (waitForFrameSlot && (waitResult == WAIT_OBJECT_0 + 1u ||
+             ::WaitForSingleObject(frameLatencyHandle, 0) == WAIT_OBJECT_0));
 
         MSG msg{};
         while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
