@@ -1284,6 +1284,33 @@ bool RlfnRuntime::RunGpuInterop(
     std::vector<winrt::com_ptr<ID3D12CommandAllocator>> inFlightAllocators;
     std::vector<winrt::com_ptr<ID3D12GraphicsCommandList>> inFlightLists;
 
+    // If any stage fails after command lists were submitted, drain the queue
+    // before the command allocators/lists below are released. This also keeps
+    // the shared textures and tensor buffers from being retired too early.
+    struct PendingQueueDrain {
+        ID3D12Device* device = nullptr;
+        ID3D12CommandQueue* queue = nullptr;
+        bool active = false;
+        ~PendingQueueDrain() noexcept {
+            if (!active || !device || !queue) return;
+            winrt::com_ptr<ID3D12Fence> fence;
+            if (FAILED(device->CreateFence(
+                    0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put())))) {
+                return;
+            }
+            HANDLE eventHandle = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!eventHandle) return;
+            HRESULT hr = queue->Signal(fence.get(), 1);
+            if (SUCCEEDED(hr)) {
+                hr = fence->SetEventOnCompletion(1, eventHandle);
+            }
+            if (SUCCEEDED(hr)) {
+                (void)::WaitForSingleObject(eventHandle, 30000);
+            }
+            ::CloseHandle(eventHandle);
+        }
+    } pendingQueueDrain{ m_d3d12Device.get(), m_d3d12Queue.get(), false };
+
     const auto submitBarriers = [this, &inFlightAllocators, &inFlightLists](
         const std::vector<D3D12_RESOURCE_BARRIER>& barriers,
         std::string& submitError) -> bool {
@@ -1312,6 +1339,7 @@ bool RlfnRuntime::RunGpuInterop(
         }
         ID3D12CommandList* lists[] = { list.get() };
         m_d3d12Queue->ExecuteCommandLists(1, lists);
+        pendingQueueDrain.active = true;
         inFlightAllocators.push_back(std::move(allocator));
         inFlightLists.push_back(std::move(list));
         return true;
@@ -1360,6 +1388,7 @@ bool RlfnRuntime::RunGpuInterop(
         }
         ID3D12CommandList* lists[] = { list.get() };
         m_d3d12Queue->ExecuteCommandLists(1, lists);
+        pendingQueueDrain.active = true;
         inFlightAllocators.push_back(std::move(allocator));
         inFlightLists.push_back(std::move(list));
         return true;
@@ -1474,6 +1503,7 @@ bool RlfnRuntime::RunGpuInterop(
                 FormatHResult(HRESULT_FROM_WIN32(::GetLastError()));
         return false;
     }
+    pendingQueueDrain.active = false;
 
     // Keep allocators and command lists alive until the queue has completed all work.
     inFlightLists.clear();
