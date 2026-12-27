@@ -319,6 +319,7 @@ bool RunRlfnFreshnessSelfTest() {
     const auto x2Half = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 500);
     const auto x4Quality = ars1::ComputeRlfnInputDimensions(1920, 1080, 4, 1333);
     const auto x4TwoThirds = ars1::ComputeRlfnInputDimensions(1920, 1080, 4, 667);
+    const auto x2UltraHdQuality = ars1::ComputeRlfnInputDimensions(3840, 2160, 2, 1333);
     const auto invalidScale = ars1::ComputeRlfnInputDimensions(1920, 1080, 0, 667);
     const auto invalidModelScale = ars1::ComputeRlfnInputDimensions(1920, 1080, 3, 667);
     const auto invalidRatio = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 1501);
@@ -327,6 +328,8 @@ bool RunRlfnFreshnessSelfTest() {
         x2Quality.width == 1280u && x2Quality.height == 720u &&
         x2Balanced.width == 1120u && x2Balanced.height == 630u &&
         x4Quality.width == 640u && x4Quality.height == 360u &&
+        static_cast<uint64_t>(x2UltraHdQuality.width) * x2UltraHdQuality.height <= 1024ull * 1024ull &&
+        x2UltraHdQuality.width >= 16u && x2UltraHdQuality.height >= 16u &&
         x2TwoThirds.width == 640u && x2TwoThirds.height == 360u &&
         x2Half.width == 480u && x2Half.height == 270u &&
         x4TwoThirds.width == 320u && x4TwoThirds.height == 180u &&
@@ -856,7 +859,7 @@ void AskOptions(ars1::AppConfig& config, int& resizeW, int& resizeH) {
     if (res == 3) { resizeW = 1600; resizeH = 900; }
     if (res == 4) { resizeW = 960; resizeH = 540; }
     config.keepAspectRatio = Ask("Tela: 1) manter proporcao  2) esticar", 2, 1) == 1;
-    config.useVSync = Ask("VSync: 1) desligado  2) ligado", 2, 1) == 2;
+    config.useVSync = Ask("VSync: 1) desligado  2) ligado", 2, 2) == 2;
 }
 
 } // namespace
