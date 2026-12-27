@@ -149,6 +149,7 @@ set(ARS1_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GpuTimer.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/DynamicResolution.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/D3DInteropSelfTest.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PerformanceOverlay.h"
 )
