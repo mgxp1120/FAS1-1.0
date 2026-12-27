@@ -187,9 +187,58 @@ void CaptureSession::Stop() {
 }
 
 ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
-    ID3D11Texture2D* captureTex, uint32_t w, uint32_t h) {
+    ID3D11Texture2D* captureTex,
+    uint32_t w,
+    uint32_t h,
+    uint32_t contentWidth,
+    uint32_t contentHeight) {
+    if (!captureTex || !m_d3dDevice || !m_d3dContext || w == 0u || h == 0u) {
+        return nullptr;
+    }
+
     D3D11_TEXTURE2D_DESC desc{};
     captureTex->GetDesc(&desc);
+    if (desc.SampleDesc.Count != 1u ||
+        desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        LogError("CaptureSession received an unsupported WGC texture format or sample count.");
+        return nullptr;
+    }
+
+    // WGC surfaces may have a backing size that differs from ContentSize. Never
+    // copy undefined padding or a clipped region into the reusable destination.
+    RECT bounds{}, client{};
+    POINT origin{};
+    UINT left = 0u, top = 0u;
+    if (SUCCEEDED(::DwmGetWindowAttribute(
+            m_targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
+        ::ClientToScreen(m_targetHwnd, &origin) &&
+        ::GetClientRect(m_targetHwnd, &client)) {
+        left = static_cast<UINT>(std::max<LONG>(origin.x - bounds.left, 0));
+        top = static_cast<UINT>(std::max<LONG>(origin.y - bounds.top, 0));
+    }
+
+    // Depending on the window/compositor path, ContentSize can already describe
+    // the client area. If the DWM-derived offset does not fit, retry at (0,0)
+    // rather than silently copying a smaller rectangle and retaining stale pixels.
+    if (!IsCaptureCopyRegionValid(contentWidth, contentHeight, left, top, w, h)) {
+        if (left == 0u && top == 0u) {
+            LogError("CaptureSession copy rectangle exceeds WGC ContentSize.");
+            return nullptr;
+        }
+        left = 0u;
+        top = 0u;
+        static bool loggedClientOriginFallback = false;
+        if (!loggedClientOriginFallback) {
+            LogInfo("WGC ContentSize does not include the DWM client offset; using the frame origin for capture copy.");
+            loggedClientOriginFallback = true;
+        }
+    }
+
+    if (!IsCaptureCopyRegionValid(contentWidth, contentHeight, left, top, w, h) ||
+        !IsCaptureCopyRegionValid(desc.Width, desc.Height, left, top, w, h)) {
+        LogError("CaptureSession rejected a partial or out-of-bounds WGC copy rectangle.");
+        return nullptr;
+    }
 
     // Fallback GPU-only copy path (no CPU readback, no per-frame allocation).
     if (!m_fallbackCopyTex || !m_fallbackCopySrv ||
@@ -226,19 +275,11 @@ ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
         m_fallbackFormat = desc.Format;
     }
 
-    // Copy subresource region matching content size (handles pooled textures larger than content).
-    // Recorta barra de titulo e bordas: copia so a area do jogo.
-    RECT bounds{}, client{};
-    POINT origin{};
-    UINT left = 0, top = 0;
-    if (SUCCEEDED(::DwmGetWindowAttribute(m_targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
-        ::ClientToScreen(m_targetHwnd, &origin) && ::GetClientRect(m_targetHwnd, &client)) {
-        left = static_cast<UINT>(std::max<LONG>(origin.x - bounds.left, 0));
-        top = static_cast<UINT>(std::max<LONG>(origin.y - bounds.top, 0));
-    }
-    D3D11_BOX srcBox{ left, top, 0, std::min(left + w, desc.Width), std::min(top + h, desc.Height), 1 };
-    if (srcBox.right <= left || srcBox.bottom <= top) return nullptr;
-    m_d3dContext->CopySubresourceRegion(m_fallbackCopyTex.get(), 0, 0, 0, 0, captureTex, 0, &srcBox);
+    const D3D11_BOX srcBox{
+        left, top, 0u, left + w, top + h, 1u
+    };
+    m_d3dContext->CopySubresourceRegion(
+        m_fallbackCopyTex.get(), 0, 0, 0, 0, captureTex, 0, &srcBox);
     return m_fallbackCopySrv.get();
 }
 
@@ -299,7 +340,10 @@ bool CaptureSession::TryAcquireFrame(CapturedFrame& outFrame) {
         }
         const uint32_t w = static_cast<uint32_t>(std::min<LONG>(client.right, contentSize.Width));
         const uint32_t h = static_cast<uint32_t>(std::min<LONG>(client.bottom, contentSize.Height));
-        ID3D11ShaderResourceView* srv = GetOrCreateSrvForTexture(captureTex.get(), w, h);
+        ID3D11ShaderResourceView* srv = GetOrCreateSrvForTexture(
+            captureTex.get(), w, h,
+            static_cast<uint32_t>(contentSize.Width),
+            static_cast<uint32_t>(contentSize.Height));
         if (!srv) {
             frame.Close();
             return false;
