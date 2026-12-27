@@ -1509,6 +1509,85 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Dynamic resolution changes only the game's window client size. FAS1
+    // keeps presenting into the fixed-size output window, so the player sees a
+    // stable fullscreen image while the game's render workload is adjusted.
+    ars1::DynamicResolutionController dynamicResolution;
+    uint32_t dynamicResolutionClientWidth = 0;
+    uint32_t dynamicResolutionClientHeight = 0;
+    const uint32_t dynamicResolutionOutputWidth = outputWindow.GetWidth();
+    const uint32_t dynamicResolutionOutputHeight = outputWindow.GetHeight();
+    if (config.dynamicResolutionEnabled) {
+        RECT gameClient{};
+        if (!::GetClientRect(target.hwnd, &gameClient) ||
+            gameClient.right <= 0 || gameClient.bottom <= 0 ||
+            dynamicResolutionOutputWidth == 0u || dynamicResolutionOutputHeight == 0u) {
+            config.dynamicResolutionEnabled = false;
+            ars1::LogInfo("Dynamic resolution disabled: could not determine the current game/output dimensions.");
+        } else {
+            dynamicResolutionClientWidth = static_cast<uint32_t>(gameClient.right - gameClient.left);
+            dynamicResolutionClientHeight = static_cast<uint32_t>(gameClient.bottom - gameClient.top);
+            const uint64_t scaleX =
+                (static_cast<uint64_t>(dynamicResolutionClientWidth) * 1000ull +
+                 dynamicResolutionOutputWidth / 2u) / dynamicResolutionOutputWidth;
+            const uint64_t scaleY =
+                (static_cast<uint64_t>(dynamicResolutionClientHeight) * 1000ull +
+                 dynamicResolutionOutputHeight / 2u) / dynamicResolutionOutputHeight;
+            const uint32_t initialScale = static_cast<uint32_t>(
+                std::min<uint64_t>(std::min(scaleX, scaleY), 1000ull));
+
+            ars1::DynamicResolutionConfig dynamicConfig{};
+            dynamicConfig.targetFps = config.dynamicResolutionTargetFps;
+            dynamicConfig.minScalePermille = config.dynamicResolutionMinScalePermille;
+            dynamicConfig.maxScalePermille = 1000u;
+            dynamicConfig.stepPermille = 50u;
+            dynamicConfig.downscaleThresholdPermille = 920u;
+            dynamicConfig.upscaleThresholdPermille = 1080u;
+            dynamicConfig.downscaleConfirmSamples = 2u;
+            dynamicConfig.upscaleConfirmSamples = 5u;
+            dynamicConfig.changeCooldown = std::chrono::milliseconds(2500);
+
+            const uint32_t clampedInitialScale = std::clamp(
+                initialScale, dynamicConfig.minScalePermille, dynamicConfig.maxScalePermille);
+            uint32_t normalizedWidth = 0;
+            uint32_t normalizedHeight = 0;
+            std::string resizeError;
+            bool initialSizeReady = ars1::ComputeDynamicResolutionSize(
+                dynamicResolutionOutputWidth, dynamicResolutionOutputHeight,
+                clampedInitialScale, normalizedWidth, normalizedHeight);
+            if (initialSizeReady &&
+                (normalizedWidth != dynamicResolutionClientWidth ||
+                 normalizedHeight != dynamicResolutionClientHeight)) {
+                initialSizeReady = ResizeTargetClientWindow(
+                    target.hwnd, normalizedWidth, normalizedHeight, resizeError);
+            }
+
+            if (!initialSizeReady || !dynamicResolution.Configure(
+                    dynamicConfig, clampedInitialScale)) {
+                config.dynamicResolutionEnabled = false;
+                ars1::LogInfo(
+                    "Dynamic resolution disabled during initialization: " +
+                    (resizeError.empty()
+                        ? std::string("invalid initial window scale or configuration.")
+                        : resizeError));
+            } else {
+                dynamicResolutionClientWidth = normalizedWidth;
+                dynamicResolutionClientHeight = normalizedHeight;
+                ars1::LogInfo(
+                    "Dynamic resolution enabled: target " +
+                    std::to_string(dynamicResolution.GetTargetFps()) +
+                    " captured FPS, game window " +
+                    std::to_string(dynamicResolutionClientWidth) + "x" +
+                    std::to_string(dynamicResolutionClientHeight) +
+                    ", starting scale " +
+                    std::to_string(dynamicResolution.GetCurrentScalePermille() / 10.0) +
+                    "%, minimum scale " +
+                    std::to_string(dynamicResolution.GetMinimumScalePermille() / 10.0) +
+                    "%. Resize steps are 5%, with hysteresis and a 2.5 s cooldown.");
+            }
+        }
+    }
+
     ars1::CaptureSession capture;
     if (!capture.Start(
             target.hwnd,
@@ -1808,6 +1887,62 @@ int main(int argc, char** argv) {
             timings.outputFps = static_cast<double>(framesInWindow) / elapsedSec;
             const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
             const double aiFps = static_cast<double>(aiFramesInWindow) / elapsedSec;
+
+            if (dynamicResolution.IsEnabled()) {
+                RECT actualClient{};
+                if (!::GetClientRect(target.hwnd, &actualClient) ||
+                    actualClient.right - actualClient.left !=
+                        static_cast<LONG>(dynamicResolutionClientWidth) ||
+                    actualClient.bottom - actualClient.top !=
+                        static_cast<LONG>(dynamicResolutionClientHeight)) {
+                    dynamicResolution.Disable();
+                    config.dynamicResolutionEnabled = false;
+                    ars1::LogInfo(
+                        "Dynamic resolution disabled: the game changed its client size "
+                        "externally or did not retain the last requested size.");
+                } else {
+                    const uint32_t nextScale = dynamicResolution.Observe(captureFps, now);
+                    if (nextScale != dynamicResolution.GetCurrentScalePermille()) {
+                        uint32_t nextWidth = 0;
+                        uint32_t nextHeight = 0;
+                        std::string resizeError;
+                        const bool dimensionsValid = ars1::ComputeDynamicResolutionSize(
+                            dynamicResolutionOutputWidth, dynamicResolutionOutputHeight,
+                            nextScale, nextWidth, nextHeight);
+                        const bool resized = dimensionsValid && ResizeTargetClientWindow(
+                            target.hwnd, nextWidth, nextHeight, resizeError);
+                        if (resized) {
+                            dynamicResolution.Commit(nextScale, now);
+                            dynamicResolutionClientWidth = nextWidth;
+                            dynamicResolutionClientHeight = nextHeight;
+
+                            // WGC recreates its frame pool after the client size
+                            // changes. Never render through the old SRV in the gap.
+                            lastSrv = nullptr;
+                            lastW = 0;
+                            lastH = 0;
+                            pendingRedraw = false;
+                            lastSuccessfulPresent = {};
+
+                            ars1::LogInfo(
+                                "Dynamic resolution changed game client to " +
+                                std::to_string(nextWidth) + "x" +
+                                std::to_string(nextHeight) + " (" +
+                                std::to_string(nextScale / 10.0) +
+                                "%) after " + std::to_string(captureFps) +
+                                " captured FPS; target " +
+                                std::to_string(dynamicResolution.GetTargetFps()) + ".");
+                        } else {
+                            dynamicResolution.Disable();
+                            config.dynamicResolutionEnabled = false;
+                            ars1::LogInfo(
+                                "Dynamic resolution disabled: could not apply the next window size" +
+                                (resizeError.empty() ? std::string(".") : ": " + resizeError));
+                        }
+                    }
+                }
+            }
+
             double frameTimeAverageMs = 0.0;
             double frameTimeP95Ms = 0.0;
             double frameTimeMaxMs = 0.0;
@@ -1890,6 +2025,11 @@ int main(int argc, char** argv) {
                 overlayStats.aiFps = aiFps;
                 overlayStats.aiAgeMs = aiOutputAgeMs;
                 overlayStats.gpuPipelineMs = timings.totalGpuMs;
+                overlayStats.dynamicResolutionActive = dynamicResolution.IsEnabled();
+                overlayStats.gameWidth = dynamicResolutionClientWidth;
+                overlayStats.gameHeight = dynamicResolutionClientHeight;
+                overlayStats.dynamicTargetFps = dynamicResolution.GetTargetFps();
+                overlayStats.dynamicScalePermille = dynamicResolution.GetCurrentScalePermille();
                 performanceOverlay.Update(overlayStats);
                 if (config.showOverlay && shown) performanceOverlay.Show();
                 else performanceOverlay.Hide();
