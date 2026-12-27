@@ -288,6 +288,16 @@ bool RunRlfnFreshnessSelfTest() {
     const bool futureTimestampRejected =
         !ars1::UpscalerPipeline::IsSourceFrameFresh(now + std::chrono::milliseconds(1), now, limit);
 
+    const bool fullCaptureRegionAccepted =
+        ars1::IsCaptureCopyRegionValid(1920u, 1080u, 0u, 0u, 1920u, 1080u);
+    const bool offsetClientRegionAccepted =
+        ars1::IsCaptureCopyRegionValid(1920u, 1080u, 8u, 30u, 1912u, 1050u);
+    const bool clippedCaptureRegionRejected =
+        !ars1::IsCaptureCopyRegionValid(1920u, 1080u, 8u, 30u, 1913u, 1050u);
+    const bool invalidCaptureRegionRejected =
+        !ars1::IsCaptureCopyRegionValid(1920u, 1080u, UINT32_MAX, 0u, 1u, 1u) &&
+        !ars1::IsCaptureCopyRegionValid(1920u, 1080u, 0u, 0u, 0u, 10u);
+
     const auto x2Full = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 1000);
     const auto x2TwoThirds = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 667);
     const auto x2Half = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 500);
@@ -306,11 +316,13 @@ bool RunRlfnFreshnessSelfTest() {
 
     if (!freshFrameAccepted || !expiredFrameRejected ||
         !missingTimestampRejected || !futureTimestampRejected ||
+        !fullCaptureRegionAccepted || !offsetClientRegionAccepted ||
+        !clippedCaptureRegionRejected || !invalidCaptureRegionRejected ||
         !adaptiveSizesCorrect) {
-        ars1::LogError("RLFN source-frame freshness/adaptive-sizing selftest failed.");
+        ars1::LogError("RLFN freshness, WGC copy-bounds, or adaptive-sizing selftest failed.");
         return false;
     }
-    ars1::LogInfo("RLFN source-frame freshness and adaptive-sizing selftests: PASS.");
+    ars1::LogInfo("RLFN freshness, WGC copy-bounds, and adaptive-sizing selftests: PASS.");
     return true;
 }
 
