@@ -861,6 +861,15 @@ bool RlfnWorker::TryTakeCompleted(
 }
 
 void RlfnWorker::ThreadMain() {
+    // Keep inference and CPU-side tensor conversion from pre-empting the
+    // game's capture/render loop when both are runnable on the same CPU.
+    // This affects CPU scheduling only; DirectML GPU execution remains
+    // asynchronous and is still measured separately by worker time.
+    if (!::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)) {
+        LogInfo("RLFN worker could not lower its CPU scheduling priority: " +
+            std::to_string(::GetLastError()));
+    }
+
     for (;;) {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_cv.wait(lock, [this] { return m_stop || m_hasInput; });
