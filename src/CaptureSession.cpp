@@ -97,6 +97,10 @@ bool CaptureSession::Start(
         m_hasClosedToken = true;
 
         m_frameArrivedToken = m_framePool.FrameArrived([this](auto&&, auto&&) {
+            const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
+            m_lastFrameArrivedNs.store(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count(),
+                std::memory_order_relaxed);
             if (m_frameEvent) {
                 ::SetEvent(m_frameEvent);
             }
@@ -121,6 +125,11 @@ bool CaptureSession::Start(
         }
 #endif
 
+        const auto startElapsed = std::chrono::steady_clock::now().time_since_epoch();
+        m_lastFrameArrivedNs.store(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(startElapsed).count(),
+            std::memory_order_relaxed);
+        m_lastRecoveryNs = 0;
         m_session.StartCapture();
         m_running.store(true, std::memory_order_release);
 
@@ -138,6 +147,8 @@ bool CaptureSession::Start(
 
 void CaptureSession::Stop() {
     m_running.store(false, std::memory_order_release);
+    m_lastFrameArrivedNs.store(0, std::memory_order_relaxed);
+    m_lastRecoveryNs = 0;
 
     if (m_framePool && m_hasFrameArrivedToken) {
         try {
@@ -184,6 +195,66 @@ void CaptureSession::Stop() {
     m_d3dDevice = nullptr;
     m_targetHwnd = nullptr;
     m_lastContentSize = { 0, 0 };
+}
+
+bool CaptureSession::RecoverIfStalled(
+    std::chrono::steady_clock::duration silenceLimit) {
+    if (!IsRunning() || !m_framePool || !m_winrtDevice ||
+        m_lastContentSize.Width <= 0 || m_lastContentSize.Height <= 0) {
+        return false;
+    }
+
+    const auto timeoutNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(silenceLimit).count();
+    if (timeoutNs <= 0) {
+        return false;
+    }
+
+    constexpr int64_t kMinimumRecoveryCooldownNs = 30'000'000'000ll;
+    const int64_t cooldownNs = std::max(timeoutNs, kMinimumRecoveryCooldownNs);
+    const auto nowElapsed = std::chrono::steady_clock::now().time_since_epoch();
+    const int64_t nowNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(nowElapsed).count();
+    const int64_t lastFrameNs =
+        m_lastFrameArrivedNs.load(std::memory_order_relaxed);
+    if (!IsCaptureFrameStalled(lastFrameNs, nowNs, timeoutNs)) {
+        return false;
+    }
+    if (m_lastRecoveryNs > 0 && nowNs >= m_lastRecoveryNs &&
+        nowNs - m_lastRecoveryNs < cooldownNs) {
+        return false;
+    }
+
+    // Recheck immediately before touching the WinRT frame pool: a new frame
+    // may have arrived between the first timestamp read and this recovery.
+    const auto recheckElapsed = std::chrono::steady_clock::now().time_since_epoch();
+    const int64_t recheckNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(recheckElapsed).count();
+    if (!IsCaptureFrameStalled(
+            m_lastFrameArrivedNs.load(std::memory_order_relaxed),
+            recheckNs,
+            timeoutNs)) {
+        return false;
+    }
+
+    m_lastRecoveryNs = recheckNs;
+    try {
+        m_framePool.Recreate(
+            m_winrtDevice,
+            winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            kCaptureBufferCount,
+            m_lastContentSize);
+        m_lastFrameArrivedNs.store(recheckNs, std::memory_order_relaxed);
+        if (m_frameEvent) {
+            ::SetEvent(m_frameEvent);
+        }
+        LogInfo("WGC capture watchdog recreated the frame pool after a prolonged frame-arrival gap.");
+        return true;
+    } catch (const winrt::hresult_error& ex) {
+        LogError("WGC capture watchdog could not recreate the frame pool: " +
+                 FormatHResult(ex.code().value) + " - " + ToUtf8(ex.message()));
+        return false;
+    }
 }
 
 ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
