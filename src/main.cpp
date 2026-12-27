@@ -926,7 +926,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(arg, "--overlay-level") == 0 && i + 1 < argc) {
             char* endPtr = nullptr;
             const unsigned long value = std::strtoul(argv[++i], &endPtr, 10);
-            if (!endPtr || *endPtr != '\\0' || value > 3ul) {
+            if (!endPtr || *endPtr != '\0' || value > 3ul) {
                 ars1::LogError("Invalid --overlay-level value (expected 0..3).");
                 return 1;
             }
