@@ -5,11 +5,11 @@ FAS1 can optionally change the selected game's **window client resolution** whil
 ## User-facing behavior
 
 - Enable **Resolução dinâmica** in the launcher and select a target of 30, 45, 60, 72, or 90 captured FPS.
-- The default minimum scale is 40%; the maximum is 100%.
+- The quality-first default minimum scale is 83.5%; at a 1080p output this keeps the game at approximately 900p or higher. The maximum is 100%. Use `--min-scale` to choose a lower floor when chasing FPS matters more than image quality.
 - FAS1 measures new frames received from Windows Graphics Capture for the game window. This is a practical frame-rate proxy, not an in-game engine counter.
-- When the capture rate remains below 92% of the target for two one-second samples, FAS1 decreases the game window by one 5% scale step.
-- When the capture rate remains at or above 98% of the target for five samples, FAS1 increases by one 5% step.
-- A 2.5-second cooldown separates successful size changes. This hysteresis avoids rapid toggling around the target.
+- When the capture rate remains below 92% of the target for three one-second samples, FAS1 decreases the game window by one 5% scale step.
+- When the capture rate remains at or above 98% of the target for six samples, FAS1 increases by one 5% step.
+- A 3.5-second cooldown separates successful size changes. This hysteresis avoids rapid toggling around the target.
 - The output window stays topmost and at monitor resolution. The game window is resized behind it without being activated.
 - On a rejected resize, a minimized/maximized window, or an externally changed client size, dynamic resolution disables itself and keeps the last usable size. The user can continue with the fixed profile.
 

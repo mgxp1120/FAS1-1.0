@@ -92,7 +92,7 @@ void PrintUsage() {
         << "  ARS1.exe --profile-scale <500..1500> RLFN profile input scale in permille\n"
         << "  ARS1.exe --dynamic-resolution       Adapt game window resolution to captured FPS\n"
         << "  ARS1.exe --target-fps <20..240>     Dynamic-resolution FPS target (default 60)\n"
-        << "  ARS1.exe --min-scale <300..900>     Minimum game resolution scale (default 400)\n"
+        << "  ARS1.exe --min-scale <300..900>     Minimum game resolution scale (default 835)\n"
         << "  ARS1.exe --sharpness <0.0..2.0>      RCAS sharpness in stops (0.0 = max, default 0.25)\n"
         << "  ARS1.exe --stretch                   Fill the screen (default keeps aspect ratio)\n"
         << "  ARS1.exe --resize <WxH>              Resize the game window before upscaling\n"
