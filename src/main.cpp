@@ -10,7 +10,6 @@
 #include "PerformanceOverlay.h"
 #include "CursorOverlay.h"
 #include <mmsystem.h>
-#include <dxgi1_2.h>
 
 #include <winrt/base.h>
 #include <algorithm>
@@ -76,32 +75,6 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
         return TRUE;
     }
     return FALSE;
-}
-
-bool IsSoftwareRenderAdapter(ID3D11Device* device, std::string& adapterName) {
-    adapterName.clear();
-    if (!device) return false;
-
-    winrt::com_ptr<IDXGIDevice> dxgiDevice;
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put())))) {
-        return false;
-    }
-    winrt::com_ptr<IDXGIAdapter> adapter;
-    if (FAILED(dxgiDevice->GetAdapter(adapter.put())) || !adapter) {
-        return false;
-    }
-    winrt::com_ptr<IDXGIAdapter1> adapter1;
-    if (FAILED(adapter->QueryInterface(IID_PPV_ARGS(adapter1.put()))) || !adapter1) {
-        return false;
-    }
-
-    DXGI_ADAPTER_DESC1 desc{};
-    if (FAILED(adapter1->GetDesc1(&desc))) {
-        return false;
-    }
-    adapterName = ars1::ToUtf8(desc.Description);
-    return (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 ||
-        adapterName.find("Microsoft Basic Render Driver") != std::string::npos;
 }
 
 void PrintUsage() {
@@ -477,7 +450,9 @@ bool RunRlfnPipelineSmokeTest(const std::wstring& modelPath) {
     // texture path, full-frame parity, cache reuse and RCAS. The separate
     // benchmark covers production-sized inputs on the target GPU.
     const uint32_t kOutputWidth = modelScale == 2u ? 640u : 960u;
-    const uint32_t kOutputHeight = modelScale == 2u ? 360u : 540u;
+    // RLFN input dimensions are even. For x4, use 134 source rows
+    // (536 output rows) so the CPU reference and adaptive model input match.
+    const uint32_t kOutputHeight = modelScale == 2u ? 360u : 536u;
     if (kOutputWidth % modelScale != 0 || kOutputHeight % modelScale != 0) {
         ars1::LogError("RLFN model scale does not divide the 1080p pipeline test output.");
         return false;
@@ -1107,22 +1082,6 @@ int main(int argc, char** argv) {
                 return 1;
             }
             d3d11Device = selfTestD3d.GetDevice();
-
-            // GitHub-hosted Windows runners commonly expose only Microsoft's
-            // software rasterizer. DirectML may initialize on that adapter but
-            // its end-to-end inference can stall indefinitely; do not turn an
-            // infrastructure limitation into a false product failure. Keep the
-            // full DML tests enabled on physical GPUs and report an explicit SKIP.
-            std::string adapterName;
-            if (IsSoftwareRenderAdapter(d3d11Device, adapterName)) {
-                ars1::LogInfo(
-                    "DirectML end-to-end smoke tests SKIP: software render adapter (" +
-                    adapterName + "); physical-GPU validation remains required.");
-                return 0;
-            }
-            if (!adapterName.empty()) {
-                ars1::LogInfo("DirectML selftest adapter: " + adapterName + ".");
-            }
         }
 
         ars1::RlfnRuntime runtime;
