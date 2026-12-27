@@ -206,6 +206,31 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
     return { width, height };
 }
 
+uint32_t ComputeRlfnSourceMatchedScalePermille(
+    uint32_t sourceWidth,
+    uint32_t sourceHeight,
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t modelScale,
+    uint32_t requestedScalePermille) noexcept {
+    if (sourceWidth == 0u || sourceHeight == 0u ||
+        targetWidth == 0u || targetHeight == 0u ||
+        (modelScale != 2u && modelScale != 4u)) {
+        return 0u;
+    }
+
+    const uint64_t sourceMatchedWidth =
+        static_cast<uint64_t>(sourceWidth) * modelScale * 1000ull / targetWidth;
+    const uint64_t sourceMatchedHeight =
+        static_cast<uint64_t>(sourceHeight) * modelScale * 1000ull / targetHeight;
+    const uint64_t sourceMatchedScale =
+        std::min(sourceMatchedWidth, sourceMatchedHeight);
+    const uint32_t requested = std::clamp(requestedScalePermille, 500u, 1500u);
+    const uint32_t sourceLimit = static_cast<uint32_t>(
+        std::clamp<uint64_t>(sourceMatchedScale, 500ull, 1500ull));
+    return std::min(requested, sourceLimit);
+}
+
 bool UpscalerPipeline::IsSourceFrameFresh(
     std::chrono::steady_clock::time_point capturedAt,
     std::chrono::steady_clock::time_point now,
@@ -681,8 +706,9 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
     }
 
     const uint32_t modelScale = m_rlfnRuntime.GetScale();
-    const uint32_t effectiveProfileScale =
-        std::clamp(profileScalePermille, 500u, 1500u);
+    const uint32_t effectiveProfileScale = ComputeRlfnSourceMatchedScalePermille(
+        srcWidth, srcHeight, targetWidth, targetHeight,
+        modelScale, profileScalePermille);
     const RlfnInputDimensions aiDimensions = ComputeRlfnInputDimensions(
         targetWidth, targetHeight, modelScale, effectiveProfileScale);
     const uint32_t aiWidth = aiDimensions.width;
@@ -1098,11 +1124,11 @@ bool UpscalerPipeline::RunRlfnInference(
     }
 
     const uint32_t modelScale = m_rlfnRuntime.GetScale();
-    const uint32_t effectiveProfileScale =
-        std::clamp(profileScalePermille, 500u, 1500u);
+    const uint32_t effectiveProfileScale = ComputeRlfnSourceMatchedScalePermille(
+        srcWidth, srcHeight, targetWidth, targetHeight,
+        modelScale, profileScalePermille);
     const RlfnInputDimensions aiDimensions = ComputeRlfnInputDimensions(
-        targetWidth, targetHeight, modelScale,
-        static_cast<uint32_t>(std::min<uint64_t>(effectiveProfileScale, 1500u)));
+        targetWidth, targetHeight, modelScale, effectiveProfileScale);
     const uint32_t aiWidth = aiDimensions.width;
     const uint32_t aiHeight = aiDimensions.height;
     if (aiWidth == 0 || aiHeight == 0) {
@@ -1446,10 +1472,10 @@ bool UpscalerPipeline::RenderFrame(
 
     m_gpuTimer.BeginFrame(context);
 
-    // RLFN x2/x4 currently uses DirectML inference with an explicit D3D11 CPU
-    // staging bridge, then the existing GPU passes fit the model output to the
-    // presentation viewport. Until the first valid AI frame arrives (or when
-    // inference temporarily fails), keep FSR1 as a visible fallback.
+    // RLFN prefers the GPU-resident D3D11/D3D12/DirectML path and retains
+    // the asynchronous CPU staging bridge as a compatibility fallback. The
+    // model output is fitted to the fixed presentation viewport; FSR1 remains
+    // visible until a fresh AI result arrives or whenever inference falls back.
     m_gpuTimer.BeginPass(context, GpuTimer::Pass::Easu);
     bool upscaleOk = false;
     if (IsRlfnMode(config.mode)) {
