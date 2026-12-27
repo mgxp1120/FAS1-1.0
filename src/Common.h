@@ -13,7 +13,7 @@ namespace ars1 {
 // Hotkey defaults (non-conflicting with most games)
 inline constexpr int kHotkeyStopId    = 1;
 inline constexpr int kHotkeyOverlayId = 2;
-inline constexpr UINT kHotkeyStopMods    = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+inline constexpr UINT kHotkeyStopMods    = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
 inline constexpr UINT kHotkeyStopKey     = 'S';
 inline constexpr UINT kHotkeyOverlayMods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
 inline constexpr UINT kHotkeyOverlayKey  = 'O';
@@ -39,7 +39,7 @@ struct AppConfig {
     bool keepAspectRatio = true;
     bool enableSharpen = true;
     bool captureCursor = true;      // Embed game cursor inside WGC captured frame
-    bool useVSync = false;          // false = lowest latency (Present(0, tearing))
+    bool useVSync = true;           // true = synchronized presentation for steadier frame pacing
     bool showOverlay = true;        // Toggled by hotkey (rendered by ImGui in Stage 4)
 };
 
