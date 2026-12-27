@@ -26,6 +26,12 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t modelScale,
     uint32_t scalePermille) noexcept;
 
+// Steps model input quality down on slow inference to preserve responsiveness.
+// Returns one of 1000, 667 or 500 (100%, 2/3 or 1/2).
+uint32_t ComputeNextRlfnAdaptiveScale(
+    uint32_t currentScalePermille,
+    double workerMs) noexcept;
+
 // Extension point prepared for future upscaling backends (Stage 2: FSR 1 & Bilinear+RCAS;
 // future: AI upscaler backend) without changing CaptureSession, OutputWindow, or main loop.
 class IUpscalerBackend {
