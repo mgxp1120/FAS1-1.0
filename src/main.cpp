@@ -1081,6 +1081,8 @@ bool WaitForTargetClientWindowSize(
 
 struct PendingDynamicResolutionResize {
     bool active = false;
+    bool windowSizeConfirmed = false;
+    bool captureSizeConfirmed = false;
     uint32_t scalePermille = 0;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -1791,21 +1793,14 @@ int main(int argc, char** argv) {
 
         if (pendingDynamicResize.active) {
             const auto resizePollNow = std::chrono::steady_clock::now();
-            if (HasTargetClientWindowSize(
-                    target.hwnd, pendingDynamicResize.width, pendingDynamicResize.height)) {
-                dynamicResolution.Commit(pendingDynamicResize.scalePermille, resizePollNow);
-                dynamicResolutionClientWidth = pendingDynamicResize.width;
-                dynamicResolutionClientHeight = pendingDynamicResize.height;
-                pendingDynamicResize = {};
-                lastSuccessfulPresent = {};
-                ars1::LogInfo(
-                    "Dynamic resolution confirmed by the game: " +
-                    std::to_string(dynamicResolutionClientWidth) + "x" +
-                    std::to_string(dynamicResolutionClientHeight) + " (" +
-                    std::to_string(dynamicResolution.GetCurrentScalePermille() / 10.0) +
-                    "%).");
-            } else if (resizePollNow - pendingDynamicResize.requestedAt >=
-                       std::chrono::seconds(5)) {
+            pendingDynamicResize.windowSizeConfirmed = HasTargetClientWindowSize(
+                target.hwnd, pendingDynamicResize.width, pendingDynamicResize.height);
+
+            // Do not commit on GetClientRect alone. Wait for a fresh WGC frame at
+            // the requested dimensions so only one resize can be in flight while
+            // the game's swapchain and the capture frame pool are rebuilding.
+            if (resizePollNow - pendingDynamicResize.requestedAt >=
+                std::chrono::seconds(12)) {
                 RECT actualClient{};
                 if (::GetClientRect(target.hwnd, &actualClient) &&
                     actualClient.right > actualClient.left &&
@@ -1819,8 +1814,9 @@ int main(int argc, char** argv) {
                 dynamicResolution.Disable();
                 config.dynamicResolutionEnabled = false;
                 ars1::LogInfo(
-                    "Dynamic resolution disabled safely: the game did not confirm the "
-                    "queued resize within 5 seconds. The last displayed capture was kept.");
+                    "Dynamic resolution disabled safely: the game did not produce a "
+                    "confirmed capture at the requested size within 12 seconds. "
+                    "The last displayed capture was kept.");
             }
         }
 
@@ -1836,12 +1832,32 @@ int main(int argc, char** argv) {
             lastSrv.copy_from(frame.srv);
             lastW = frame.width;
             lastH = frame.height;
+            if (pendingDynamicResize.active &&
+                frame.width == pendingDynamicResize.width &&
+                frame.height == pendingDynamicResize.height) {
+                pendingDynamicResize.captureSizeConfirmed = true;
+            }
             pendingRedraw = true;
             pipeline.NotifyNewSourceFrame(frame.capturedAt);
             ++captureFramesInWindow;
             ++acquiredFramesThisPoll;
             capture.ReleaseFrame(frame);
         }
+        if (pendingDynamicResize.active &&
+            pendingDynamicResize.windowSizeConfirmed &&
+            pendingDynamicResize.captureSizeConfirmed) {
+            dynamicResolution.Commit(
+                pendingDynamicResize.scalePermille, std::chrono::steady_clock::now());
+            dynamicResolutionClientWidth = pendingDynamicResize.width;
+            dynamicResolutionClientHeight = pendingDynamicResize.height;
+            pendingDynamicResize = {};
+            lastSuccessfulPresent = {};
+            ars1::LogInfo(
+                "Dynamic resolution fully confirmed: game window and fresh capture are " +
+                std::to_string(dynamicResolutionClientWidth) + "x" +
+                std::to_string(dynamicResolutionClientHeight) + ".");
+        }
+
         // A capture can arrive while we were waiting without the DXGI handle
         // in the wait set. Consume its signal only now that a redraw is pending.
         if (frameLatencyHandle && !waitForFrameSlot && pendingRedraw) {
