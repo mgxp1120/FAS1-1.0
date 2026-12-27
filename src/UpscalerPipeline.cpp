@@ -758,7 +758,8 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
         sharedInputDesc.Usage = D3D11_USAGE_DEFAULT;
         sharedInputDesc.BindFlags =
             D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-        sharedInputDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+        sharedInputDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
+            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
 
         HRESULT hr = m_device->CreateTexture2D(
             &sharedInputDesc, nullptr, m_rlfnInputTex.put());
