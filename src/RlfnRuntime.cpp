@@ -1311,7 +1311,7 @@ bool RlfnRuntime::RunGpuInterop(
         }
     } pendingQueueDrain{ m_d3d12Device.get(), m_d3d12Queue.get(), false };
 
-    const auto submitBarriers = [this, &inFlightAllocators, &inFlightLists](
+    const auto submitBarriers = [this, &inFlightAllocators, &inFlightLists, &pendingQueueDrain](
         const std::vector<D3D12_RESOURCE_BARRIER>& barriers,
         std::string& submitError) -> bool {
         winrt::com_ptr<ID3D12CommandAllocator> allocator;
@@ -1345,7 +1345,7 @@ bool RlfnRuntime::RunGpuInterop(
         return true;
     };
 
-    const auto createAndSubmit = [this, &inFlightAllocators, &inFlightLists](
+    const auto createAndSubmit = [this, &inFlightAllocators, &inFlightLists, &pendingQueueDrain](
         ID3D12PipelineState* pso,
         const D3D12_GPU_DESCRIPTOR_HANDLE& srvHandle,
         const D3D12_GPU_DESCRIPTOR_HANDLE& uavHandle,
