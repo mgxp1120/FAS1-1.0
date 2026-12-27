@@ -21,6 +21,11 @@ struct PerformanceOverlayStats {
     double aiFps = 0.0;
     double aiAgeMs = -1.0;
     double gpuPipelineMs = 0.0;
+    bool dynamicResolutionActive = false;
+    uint32_t gameWidth = 0;
+    uint32_t gameHeight = 0;
+    uint32_t dynamicTargetFps = 0;
+    uint32_t dynamicScalePermille = 0;
 };
 
 // Lightweight, click-through Win32 overlay. System counters are sampled once
