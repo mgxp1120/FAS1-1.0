@@ -84,6 +84,14 @@ bool RlfnRuntime::Initialize(
         options.DisableMemPattern();
 
         if (provider == RlfnExecutionProvider::DirectML) {
+            // DirectML owns GPU execution. Keep ONNX Runtime's CPU-side
+            // scheduling deliberately small so preprocessing/driver work does
+            // not spawn a large worker pool that competes with the game.
+            // DirectML requires sequential graph execution and disabled memory
+            // patterns; retain those provider constraints.
+            options.SetIntraOpNumThreads(1);
+            options.SetInterOpNumThreads(1);
+
             const OrtDmlApi* dmlApi = nullptr;
             Ort::ThrowOnError(Ort::GetApi().GetExecutionProviderApi(
                 "DML", ORT_API_VERSION, reinterpret_cast<const void**>(&dmlApi)));
