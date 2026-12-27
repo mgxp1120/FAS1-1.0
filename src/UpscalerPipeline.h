@@ -117,6 +117,8 @@ private:
         uint32_t targetWidth,
         uint32_t targetHeight,
         double& workerMs,
+        double& inferenceMs,
+        double& convertMs,
         double& readbackMs,
         double& uploadMs,
         bool& outputUpdated,
