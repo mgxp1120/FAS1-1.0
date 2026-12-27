@@ -231,9 +231,7 @@ bool UpscalerPipeline::InitializeRlfn(
     }
     m_rlfnMaxSourceFrameAge = maxSourceFrameAge;
     m_rlfnConsecutiveFailures = 0;
-    m_rlfnSlowResults = 0;
     m_rlfnQueuedSource = UINT64_MAX;
-    m_rlfnAdaptiveInputScalePermille = 1000u;
     m_rlfnDisabledForSession = false;
     if (!m_rlfnRuntime.Initialize(modelPath, provider, m_device)) {
         return false;
@@ -378,10 +376,8 @@ void UpscalerPipeline::Shutdown() {
     m_hasRlfnOutput = false;
     m_rlfnOutputTimestamp = {};
     m_rlfnConsecutiveFailures = 0;
-    m_rlfnSlowResults = 0;
     m_rlfnQueuedSource = UINT64_MAX;
-    m_rlfnAdaptiveInputScalePermille = 1000u;
-    m_rlfnMaxSourceFrameAge = std::chrono::milliseconds(1000);
+    m_rlfnMaxSourceFrameAge = std::chrono::milliseconds(2500);
     m_rlfnDisabledForSession = false;
 
     m_outputUav = nullptr;
