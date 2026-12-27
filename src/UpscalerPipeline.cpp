@@ -771,8 +771,10 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
         sharedInputDesc.Usage = D3D11_USAGE_DEFAULT;
         sharedInputDesc.BindFlags =
             D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-        sharedInputDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
-            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        // D3D11/D3D12 ownership is ordered by the shared ID3D11Fence below.
+        // Do not request SHARED_KEYEDMUTEX: that flag requires AcquireSync/ReleaseSync
+        // on every access, while this interop path uses fence ownership instead.
+        sharedInputDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
         HRESULT hr = m_device->CreateTexture2D(
             &sharedInputDesc, nullptr, m_rlfnInputTex.put());
