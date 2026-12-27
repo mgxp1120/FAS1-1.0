@@ -131,6 +131,8 @@ public:
         uint32_t& inputHeight,
         std::string& error,
         double& workerMs,
+        double& inferenceMs,
+        double& outputConvertMs,
         std::chrono::steady_clock::time_point& capturedAt,
         std::vector<float>* recycledInputBuffer = nullptr);
 
@@ -156,6 +158,8 @@ private:
     std::vector<uint8_t> m_completedRgba;
     std::string m_completedError;
     double m_completedMs = 0.0;
+    double m_completedInferenceMs = 0.0;
+    double m_completedOutputConvertMs = 0.0;
 };
 
 } // namespace ars1
