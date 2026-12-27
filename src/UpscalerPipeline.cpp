@@ -707,6 +707,27 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
     const uint32_t outputWidth = static_cast<uint32_t>(outputWidth64);
     const uint32_t outputHeight = static_cast<uint32_t>(outputHeight64);
 
+    const auto fallbackToCpu = [this, &handled, &error](const std::string& reason) {
+        LogInfo("GPU-resident RLFN unavailable; using the CPU staging bridge: " + reason);
+        m_rlfnGpuInteropUnavailable = true;
+        m_rlfnInputUav = nullptr;
+        m_rlfnInputSrv = nullptr;
+        m_rlfnInputTex = nullptr;
+        m_rlfnOutputSrv = nullptr;
+        m_rlfnOutputTex = nullptr;
+        m_rlfnInteropFence11 = nullptr;
+        m_rlfnInteropContext4 = nullptr;
+        m_rlfnInputWidth = m_rlfnInputHeight = 0;
+        m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
+        m_rlfnOutputCompletionFenceValue = 0;
+        m_rlfnGpuOutputNeedsRelease = false;
+        m_hasRlfnOutput = false;
+        m_rlfnOutputTimestamp = {};
+        error.clear();
+        handled = false;
+        return false;
+    };
+
     const bool dimensionsChanged =
         m_rlfnInputWidth != aiWidth || m_rlfnInputHeight != aiHeight ||
         m_rlfnOutputWidth != outputWidth || m_rlfnOutputHeight != outputHeight;
@@ -743,22 +764,19 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
             &sharedInputDesc, nullptr, m_rlfnInputTex.put());
         if (FAILED(hr)) {
             error = "Could not create the shared RLFN input texture: " + FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
         hr = m_device->CreateShaderResourceView(
             m_rlfnInputTex.get(), nullptr, m_rlfnInputSrv.put());
         if (FAILED(hr)) {
             error = "Could not create the shared RLFN input SRV: " + FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
         hr = m_device->CreateUnorderedAccessView(
             m_rlfnInputTex.get(), nullptr, m_rlfnInputUav.put());
         if (FAILED(hr)) {
             error = "Could not create the shared RLFN input UAV: " + FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
 
         D3D11_TEXTURE2D_DESC sharedOutputDesc = sharedInputDesc;
@@ -768,15 +786,13 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
             &sharedOutputDesc, nullptr, m_rlfnOutputTex.put());
         if (FAILED(hr)) {
             error = "Could not create the shared RLFN output texture: " + FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
         hr = m_device->CreateShaderResourceView(
             m_rlfnOutputTex.get(), nullptr, m_rlfnOutputSrv.put());
         if (FAILED(hr)) {
             error = "Could not create the shared RLFN output SRV: " + FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
 
         winrt::com_ptr<ID3D11Device5> device11_5;
@@ -784,42 +800,26 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
         if (FAILED(hr) || !device11_5) {
             error = "The active D3D11 device does not expose shared fence support: " +
                 FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
         hr = context->QueryInterface(IID_PPV_ARGS(m_rlfnInteropContext4.put()));
         if (FAILED(hr) || !m_rlfnInteropContext4) {
             error = "The active D3D11 context does not expose fence synchronization: " +
                 FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
         hr = device11_5->CreateFence(
             0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(m_rlfnInteropFence11.put()));
         if (FAILED(hr) || !m_rlfnInteropFence11) {
             error = "Could not create the shared RLFN synchronization fence: " +
                 FormatHResult(hr);
-            m_rlfnGpuInteropUnavailable = true;
-            return false;
+            return fallbackToCpu(error);
         }
 
         if (!m_rlfnRuntime.ConfigureGpuInterop(
                 m_rlfnInputTex.get(), m_rlfnOutputTex.get(),
                 m_rlfnInteropFence11.get(), aiWidth, aiHeight, error)) {
-            LogInfo("GPU-resident RLFN setup unavailable; keeping the CPU staging fallback: " + error);
-            m_rlfnGpuInteropUnavailable = true;
-            m_rlfnInputUav = nullptr;
-            m_rlfnInputSrv = nullptr;
-            m_rlfnInputTex = nullptr;
-            m_rlfnOutputSrv = nullptr;
-            m_rlfnOutputTex = nullptr;
-            m_rlfnInteropFence11 = nullptr;
-            m_rlfnInteropContext4 = nullptr;
-            m_rlfnInputWidth = m_rlfnInputHeight = 0;
-            m_rlfnOutputWidth = m_rlfnOutputHeight = 0;
-            error.clear();
-            handled = false;
-            return false;
+            return fallbackToCpu(error);
         }
 
         m_rlfnInputWidth = aiWidth;
@@ -862,26 +862,22 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
 
     if (!RunBilinearPass(
             context, inputSrv, m_rlfnInputUav.get(), aiWidth, aiHeight)) {
-        error = "D3D11 pre-downscale pass for GPU-resident RLFN failed.";
-        return m_hasRlfnOutput;
+        return fallbackToCpu("D3D11 pre-downscale pass failed.");
     }
 
     const uint64_t producerFenceValue = m_rlfnNextInteropFenceValue;
     const HRESULT signalHr = m_rlfnInteropContext4->Signal(
         m_rlfnInteropFence11.get(), producerFenceValue);
     if (FAILED(signalHr)) {
-        error = "D3D11 could not signal the RLFN input texture to D3D12: " +
-            FormatHResult(signalHr);
-        m_rlfnGpuInteropUnavailable = true;
-        return m_hasRlfnOutput;
+        return fallbackToCpu(
+            "D3D11 could not signal the input texture to D3D12: " + FormatHResult(signalHr));
     }
     context->Flush();
 
     if (!m_rlfnWorker.SubmitGpu(
             aiWidth, aiHeight, producerFenceValue, m_sourceCapturedAt)) {
-        error = "GPU RLFN worker rejected a frame after its producer fence was signaled.";
-        m_rlfnGpuInteropUnavailable = true;
-        return m_hasRlfnOutput;
+        return fallbackToCpu(
+            "worker rejected a frame after its producer fence was signaled.");
     }
 
     m_rlfnNextInteropFenceValue = producerFenceValue + 3u;
