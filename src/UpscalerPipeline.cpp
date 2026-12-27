@@ -602,6 +602,7 @@ bool UpscalerPipeline::TryRunRlfnGpuInference(
             m_rlfnGpuInteropUnavailable = true;
             m_rlfnGpuOutputNeedsRelease = false;
             m_rlfnOutputCompletionFenceValue = 0;
+            m_rlfnQueuedSource = UINT64_MAX;
             m_hasRlfnOutput = false;
             m_rlfnOutputTimestamp = {};
             m_rlfnInputUav = nullptr;
