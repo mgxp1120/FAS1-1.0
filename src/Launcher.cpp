@@ -31,12 +31,13 @@ struct ResolutionProfile {
     const wchar_t* name;
     uint32_t numerator;
     uint32_t denominator;
+    uint32_t rlfnScalePermille;
 };
 
 constexpr ResolutionProfile kProfiles[] = {
-    { L"Qualidade - 66,7% (1280x720 em 1080p)", 2, 3 },
-    { L"Balanceado - 58,3% (1120x630 em 1080p)", 7, 12 },
-    { L"Desempenho - 50% (960x540 em 1080p)", 1, 2 }
+    { L"Qualidade - 66,7% (1280x720 em 1080p)", 2, 3, 1333 },
+    { L"Balanceado - 58,3% (1120x630 em 1080p)", 7, 12, 1167 },
+    { L"Desempenho - 50% (960x540 em 1080p)", 1, 2, 1000 }
 };
 
 struct OriginalWindowState {
@@ -393,6 +394,7 @@ void StartEngine() {
     std::wstring command = Quote(engine) + L" --hwnd " +
         std::to_wstring(reinterpret_cast<uintptr_t>(target)) + L" --mode " + modeArg +
         L" --sharpness " + sharpnessArg.str() +
+        L" --profile-scale " + std::to_wstring(kProfiles[profile].rlfnScalePermille) +
         L" --stop-event " + Quote(g_stopEventName);
     if (experimentalRlfn) command += L" --experimental-rlfn";
     if (::SendMessageW(g_aspectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED)
