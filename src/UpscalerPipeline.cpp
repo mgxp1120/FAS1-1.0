@@ -362,6 +362,10 @@ double UpscalerPipeline::GetRlfnOutputAgeMs() const noexcept {
         std::chrono::steady_clock::now() - m_rlfnOutputTimestamp).count();
 }
 
+bool UpscalerPipeline::IsGpuResidentRlfnActive() const noexcept {
+    return !m_rlfnGpuInteropUnavailable && m_rlfnRuntime.IsGpuInteropConfigured();
+}
+
 void UpscalerPipeline::Shutdown() {
     m_gpuTimer.Shutdown();
     m_rlfnWorker.Stop();
