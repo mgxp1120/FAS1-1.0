@@ -12,6 +12,9 @@
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
+#if defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #ifdef ARS1_HAS_ONNXRUNTIME
 #include <dml_provider_factory.h>
@@ -19,11 +22,9 @@
 #endif
 
 namespace ars1 {
-namespace {
 
 #if defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__)
 #define ARS1_RLFN_HAS_SSE2 1
-#include <emmintrin.h>
 #else
 #define ARS1_RLFN_HAS_SSE2 0
 #endif
@@ -53,7 +54,9 @@ bool ConvertRlfnRgba8ToNchwFloat(
     }
 
     const std::size_t planeSize = static_cast<std::size_t>(pixels);
+#if ARS1_RLFN_HAS_SSE2
     const __m128i channelMask = _mm_set1_epi32(0xff);
+#endif
     for (uint32_t y = 0; y < height; ++y) {
         const uint8_t* row = rgba + static_cast<std::size_t>(y) * rowPitch;
         const std::size_t rowBase = static_cast<std::size_t>(y) * width;
@@ -173,9 +176,6 @@ bool ConvertRlfnNchwToRgba8(
     }
     return true;
 }
-
-
-} // namespace
 
 
 RlfnRuntime::RlfnRuntime()
