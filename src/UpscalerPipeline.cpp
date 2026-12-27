@@ -567,16 +567,26 @@ bool UpscalerPipeline::RunRlfnInference(
         // The picture changed while the model was running: drop the result
         // without paying for the upload.
         if (m_rlfnInflightSource != m_sourceSequence) {
+            LogInfo(
+                "RLFN dropped an out-of-date inference result (source sequence " +
+                std::to_string(m_rlfnInflightSource) + ", latest sequence " +
+                std::to_string(m_sourceSequence) + ").");
             return m_hasRlfnOutput;
         }
         // A completed inference is only useful while its source capture is
         // still recent. Source-sequence equality alone cannot detect a stalled
         // WGC stream, because no newer sequence arrives while capture is stuck.
+        const auto completionNow = std::chrono::steady_clock::now();
         if (!IsSourceFrameFresh(
-                completedCapturedAt,
-                std::chrono::steady_clock::now(),
-                m_rlfnMaxSourceFrameAge)) {
-            LogInfo("RLFN discarded a completed inference result whose source frame exceeded the freshness limit.");
+                completedCapturedAt, completionNow, m_rlfnMaxSourceFrameAge)) {
+            const double sourceAgeMs =
+                completedCapturedAt.time_since_epoch().count() == 0
+                ? -1.0
+                : std::chrono::duration<double, std::milli>(
+                    completionNow - completedCapturedAt).count();
+            LogInfo(
+                "RLFN discarded an inference result older than the capture-age limit (" +
+                std::to_string(sourceAgeMs) + " ms).");
             return m_hasRlfnOutput;
         }
         if (completedInputWidth == 0 || completedInputHeight == 0) {
