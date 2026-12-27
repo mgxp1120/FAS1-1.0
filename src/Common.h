@@ -43,6 +43,9 @@ struct AppConfig {
     bool useVSync = true;           // synchronized presentation with a one-frame DXGI latency queue
     uint32_t overlayLevel = 3;      // 0=off, 1=basic, 2=performance, 3=full
     bool showOverlay = true;        // Toggled by Ctrl+Shift+O while the engine is running
+    bool dynamicResolutionEnabled = false;
+    uint32_t dynamicResolutionTargetFps = 60;
+    uint32_t dynamicResolutionMinScalePermille = 400;
 };
 
 struct FrameTimings {
