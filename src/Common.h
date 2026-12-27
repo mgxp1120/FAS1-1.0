@@ -35,7 +35,8 @@ inline bool IsRlfnMode(UpscaleMode mode) noexcept {
 struct AppConfig {
     UpscaleMode mode = UpscaleMode::Quality;
     bool enableSmaa = false;        // Wired in Stage 3
-    float sharpnessStops = 0.25f;   // RCAS stops (0.0 = max sharpness)
+    float sharpnessStops = 0.25f;   // RCAS stops (0.0 = max documented sharpness)
+    uint32_t rlfnProfileInputScalePermille = 1000; // 1000=100%, profile quality can request up to 1333
     bool keepAspectRatio = true;
     bool enableSharpen = true;
     bool captureCursor = true;      // Embed game cursor inside WGC captured frame
