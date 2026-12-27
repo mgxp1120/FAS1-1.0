@@ -251,28 +251,25 @@ provider and for DirectML devices whose shared texture/fence setup fails:
    lowering model-input quality. FSR1 remains active before the first AI result
    and whenever model initialization or frame processing fails.
 
-The path still reads the reduced frame back to CPU and uploads the inference
-result back to D3D11. It is not GPU-resident or zero-copy. Both CPU image-layout
-conversions now have SSE2 paths that process four pixels per iteration, with
-scalar tails for arbitrary widths and non-SSE2 builds. Input conversion
-respects the staging row pitch; output conversion preserves the existing
-clamping, round-to-nearest (+0.5), opaque alpha, and non-finite rejection.
-Selftests compare SIMD output byte-for-byte against the scalar reference,
-including padded rows and edge values. This reduces CPU packing/unpacking
-overhead without changing model tensors or pixels. The D3D11 texture upload
-itself remains on the render thread and is still a measured optimization
-target. The model input has a 1-megapixel guard, and inference throughput
-determines how often a new AI frame can be presented. The launcher now exposes RLFN as **experimental**, after a
-warning/confirmation prompt; this does not mean performance or physical-GPU
-compatibility has been established.
+The CPU compatibility route still reads the reduced frame back to system
+memory, packs it into NCHW float32, converts the result to RGBA8 on the worker,
+and uploads it into D3D11. Its SIMD input/output conversions remain available
+and are covered by byte-for-byte scalar-reference tests, including padded row
+pitch, clamping, rounding, opaque alpha and non-finite rejection. Those CPU
+conversions are used only when the CPU provider is selected or the DirectML
+shared-resource bridge is unavailable. The GPU-resident DirectML route avoids
+the per-frame CPU tensor conversion and output upload. The model input remains
+guarded at 1 megapixel, and inference throughput still determines how often a
+new AI result can be generated. RLFN remains **experimental**; no performance
+or physical-GPU compatibility guarantee is implied.
 
-The native DirectML runtime obtains the DXGI adapter from FAS1's active D3D11
-device, creates a matching D3D12 device and compute queue, creates the
-`IDMLDevice` from that D3D12 device, and initializes ONNX Runtime through the
-DML1 API. The DML external-resource test wraps caller-owned D3D12 input/output
-buffers with `CreateGPUAllocationFromD3DResource` and binds them as DML OrtValues.
-This separate diagnostic path currently uses CPU upload/readback; it is not
-the game renderer's resource path.
+The DirectML runtime obtains the DXGI adapter from FAS1's active D3D11 device,
+creates a matching D3D12 device and compute queue, creates the `IDMLDevice`,
+and initializes ONNX Runtime through its DML1 API. The live GPU route uses
+`CreateGPUAllocationFromD3DResource` to bind persistent caller-owned D3D12
+tensor buffers as DirectML OrtValues. The separate `RunD3D12Buffers`
+diagnostic helper still exercises an explicit CPU upload/readback path; it is
+not used by the live shared-texture worker.
 
 
 ### Quality-locked CPU conversion optimization
@@ -457,13 +454,12 @@ resource inference, and NCHW-to-RGBA conversion. This moves CPU staging to
 compatibility-fallback status; it does not yet establish the live path's
 correctness on AMD hardware.
 
-The next live-path stages are: (1) D3D11 downscale into a shared texture,
-(2) D3D12 compute conversion from RGBA texture to planar NCHW float buffer,
-(3) DirectML external-resource inference on that buffer,
-(4) D3D12 compute conversion from NCHW output to shared RGBA texture, and
-(5) D3D11 presentation after a completion-fence wait. The CPU readback route
-remains the production fallback until the full chain passes pixel parity,
-resize/device-loss, lifetime, and AMD hardware tests.
+The live stages are now connected: D3D11 downscale into a shared texture,
+D3D12 RGBA-to-NCHW tensor conversion, DirectML inference on the external
+tensor buffers, D3D12 NCHW-to-RGBA conversion, and D3D11 presentation after a
+completion-fence wait. The CPU readback route remains the compatibility
+fallback. Hardware pixel parity, resizing, device removal, and RX 560
+performance still require validation.
 
 ### Capture-frame identity and freshness synchronization
 
@@ -482,13 +478,12 @@ numbers logged. This prevents a slow AI result from replacing a newer game
 frame and makes the freshness limit measure capture-to-output age rather than
 inference-scheduling-to-output age.
 
-This is a synchronization/correctness improvement, not the GPU-resident
-conversion itself. The live pipeline still uses D3D11 staging readback,
-CPU RGBA-to-NCHW conversion, and a CPU output upload. The existing
-`RunD3D12Resources` DirectML binding and D3D11/D3D12 shared-fence selftest
-remain groundwork; the full shared-texture → GPU tensor conversion → DML →
-shared output texture route is not enabled until its resource-state, lifetime,
-resize, device-loss, pixel-parity, and physical AMD-GPU tests are complete.
+This timestamp/sequence tracking protects the GPU-resident and CPU fallback
+routes equally: it prevents a slow inference from replacing a newer game
+frame. The live DirectML route uses shared textures, GPU tensor conversion,
+the external DML binding and shared-fence ownership. The CPU staging route
+remains available if the interop setup fails. Resource lifetime, resize,
+device-loss, pixel-parity and physical AMD-GPU behavior remain release gates.
 
 ## Runtime provider constraints
 
