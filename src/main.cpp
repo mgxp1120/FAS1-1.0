@@ -1441,7 +1441,7 @@ int main(int argc, char** argv) {
         } else {
             // Run the capture watchdog even before the first image arrives.
             // Otherwise a frame-pool stall during startup could never recover.
-            if (!redraw) {
+            if (!pendingRedraw) {
                 // A still image sends no frames; a short timeout would keep
                 // recreating the capture pool on menus and pauses.
                 (void)capture.RecoverIfStalled(std::chrono::seconds(10));
