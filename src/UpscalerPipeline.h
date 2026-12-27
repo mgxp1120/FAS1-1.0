@@ -27,6 +27,16 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t modelScale,
     uint32_t scalePermille) noexcept;
 
+// Caps the selected model-input profile to the actual capture dimensions.
+// This avoids spending DirectML work upscaling a smaller source before inference.
+uint32_t ComputeRlfnSourceMatchedScalePermille(
+    uint32_t sourceWidth,
+    uint32_t sourceHeight,
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t modelScale,
+    uint32_t requestedScalePermille) noexcept;
+
 // Extension point prepared for future upscaling backends (Stage 2: FSR 1 & Bilinear+RCAS;
 // future: AI upscaler backend) without changing CaptureSession, OutputWindow, or main loop.
 class IUpscalerBackend {
