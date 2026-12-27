@@ -15,7 +15,7 @@ namespace ars1 {
 namespace {
 constexpr wchar_t kOverlayClassName[] = L"ARS1_PerformanceOverlayClass";
 constexpr COLORREF kColorKey = RGB(255, 0, 255);
-constexpr int kOverlayWidth = 410;
+constexpr int kOverlayWidth = 480;
 constexpr int kRowHeight = 23;
 constexpr int kHeaderHeight = 43;
 constexpr int kBottomPadding = 12;
@@ -305,10 +305,20 @@ std::vector<std::wstring> PerformanceOverlay::BuildLines() const {
     wchar_t text[192]{};
 
     if (m_stats.outputFps > 0.0) {
-        std::swprintf(text, std::size(text), L"Saida: %.1f FPS    Frame time: %.2f ms",
-                      m_stats.outputFps, m_stats.frameTimeMs);
+        std::swprintf(text, std::size(text), L"Saida: %.1f FPS    Captura WGC: %.1f FPS",
+                      m_stats.outputFps, m_stats.captureFps);
     } else {
-        std::swprintf(text, std::size(text), L"Saida: -- FPS    Frame time: -- ms");
+        std::swprintf(text, std::size(text), L"Saida: -- FPS    Captura WGC: %.1f FPS",
+                      m_stats.captureFps);
+    }
+    lines.emplace_back(text);
+
+    if (m_stats.frameTimeMs > 0.0) {
+        std::swprintf(text, std::size(text),
+                      L"Frame time: %.2f ms medio | P95: %.2f ms | pico: %.2f ms",
+                      m_stats.frameTimeMs, m_stats.frameTimeP95Ms, m_stats.frameTimeMaxMs);
+    } else {
+        std::swprintf(text, std::size(text), L"Frame time: aguardando amostras...");
     }
     lines.emplace_back(text);
 
@@ -343,7 +353,8 @@ std::vector<std::wstring> PerformanceOverlay::BuildLines() const {
         }
         lines.emplace_back(text);
 
-        std::swprintf(text, std::size(text), L"Captura: %.1f FPS", m_stats.captureFps);
+        std::swprintf(text, std::size(text), L"Frames descartados da fila WGC: %llu",
+                      static_cast<unsigned long long>(m_stats.captureQueueDrops));
         lines.emplace_back(text);
 
         if (m_stats.aiFps > 0.0 || m_stats.aiAgeMs >= 0.0) {

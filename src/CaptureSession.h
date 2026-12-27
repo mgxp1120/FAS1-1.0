@@ -67,8 +67,8 @@ public:
     // Auto-reset Win32 event signaled by FrameArrived (no D3D work runs on callback thread).
     HANDLE GetFrameEvent() const { return m_frameEvent; }
 
-    // Non-blocking acquire of the latest frame (pool size = 1).
-    // Returns false if no new frame is ready.
+    // Non-blocking acquire of the next queued WGC frame.
+    // The main loop drains this small queue and keeps only the newest capture.
     bool HasImage() const { return m_fallbackCopySrv != nullptr; }
     bool TryAcquireFrame(CapturedFrame& outFrame);
     void ReleaseFrame(CapturedFrame& frame);

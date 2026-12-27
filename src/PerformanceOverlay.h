@@ -14,7 +14,10 @@ namespace ars1 {
 struct PerformanceOverlayStats {
     double outputFps = 0.0;
     double frameTimeMs = 0.0;
+    double frameTimeP95Ms = 0.0;
+    double frameTimeMaxMs = 0.0;
     double captureFps = 0.0;
+    uint64_t captureQueueDrops = 0;
     double aiFps = 0.0;
     double aiAgeMs = -1.0;
     double gpuPipelineMs = 0.0;
@@ -50,7 +53,7 @@ private:
     HINSTANCE m_instance = nullptr;
     RECT m_monitorRect{};
     uint32_t m_detailLevel = 0;
-    int m_width = 410;
+    int m_width = 480;
     int m_height = 112;
     bool m_classRegistered = false;
     bool m_visible = false;

@@ -1333,10 +1333,13 @@ int main(int argc, char** argv) {
     ars1::LogInfo(">>> Press Ctrl+Alt+S at any time to STOP upscaling and return to the launcher. <<<");
 
     HANDLE frameLatencyHandle = config.useVSync ? d3d.GetFrameLatencyWaitableObject() : nullptr;
-    HANDLE waitHandles[2] = { capture.GetFrameEvent(), frameLatencyHandle };
     auto fpsWindowStart = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point lastSuccessfulPresent{};
+    std::vector<double> presentIntervalsMs;
+    presentIntervalsMs.reserve(256u);
     uint64_t framesInWindow = 0;
     uint64_t captureFramesInWindow = 0;
+    uint64_t captureQueueDroppedFramesInWindow = 0;
     uint64_t aiFramesInWindow = 0;
     uint64_t renderAttemptsInWindow = 0;
     uint64_t renderFailuresInWindow = 0;
@@ -1366,22 +1369,43 @@ int main(int argc, char** argv) {
     ::timeBeginPeriod(1);
     ::SetForegroundWindow(target.hwnd);
 
-    while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed() &&
-           (!g_externalStopEvent || ::WaitForSingleObject(g_externalStopEvent, 0) != WAIT_OBJECT_0)) {
-        // Only include the DXGI event while a frame is pending. Its auto-reset
-        // signal must not be consumed while idle, otherwise it can spin or
-        // leave the next actual frame waiting for a signal that was already used.
+    while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed()) {
+        // Wait on capture, optional DXGI latency and launcher-stop events instead
+        // of polling every 4 ms. RLFN keeps a short timeout because its worker and
+        // D3D11 readback queries do not expose a shared wake event yet.
         const bool waitForFrameSlot = frameLatencyHandle && pendingRedraw;
-        const DWORD waitHandleCount = waitForFrameSlot ? 2u : 1u;
+        HANDLE waitHandles[3]{};
+        DWORD waitHandleCount = 0;
+        waitHandles[waitHandleCount++] = capture.GetFrameEvent();
+
+        DWORD frameLatencyIndex = MAXDWORD;
+        if (waitForFrameSlot) {
+            frameLatencyIndex = waitHandleCount;
+            waitHandles[waitHandleCount++] = frameLatencyHandle;
+        }
+
+        DWORD stopEventIndex = MAXDWORD;
+        if (g_externalStopEvent) {
+            stopEventIndex = waitHandleCount;
+            waitHandles[waitHandleCount++] = g_externalStopEvent;
+        }
+
+        const DWORD waitTimeoutMs = ars1::IsRlfnMode(config.mode) ? 8u : 50u;
         const DWORD waitResult = ::MsgWaitForMultipleObjects(
-            waitHandleCount, waitHandles, FALSE, 4, QS_ALLINPUT);
+            waitHandleCount, waitHandles, FALSE, waitTimeoutMs, QS_ALLINPUT);
+        if (stopEventIndex != MAXDWORD &&
+            waitResult == WAIT_OBJECT_0 + stopEventIndex) {
+            break;
+        }
         if (waitForFrameSlot && waitResult == WAIT_FAILED) {
             ars1::LogInfo("DXGI frame-latency wait failed; falling back to standard VSync pacing.");
             frameLatencyHandle = nullptr;
         }
-        const bool frameSlotReady = !frameLatencyHandle ||
-            (waitForFrameSlot && (waitResult == WAIT_OBJECT_0 + 1u ||
-             ::WaitForSingleObject(frameLatencyHandle, 0) == WAIT_OBJECT_0));
+        bool frameSlotReady = !frameLatencyHandle;
+        if (frameLatencyHandle && waitForFrameSlot) {
+            frameSlotReady = waitResult == WAIT_OBJECT_0 + frameLatencyIndex ||
+                ::WaitForSingleObject(frameLatencyHandle, 0) == WAIT_OBJECT_0;
+        }
 
         MSG msg{};
         while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -1410,18 +1434,32 @@ int main(int argc, char** argv) {
             break;
         }
 
-        (void)waitResult;
+        // Drain the small WGC frame queue and keep only its newest image. The
+        // capture path copies each acquired surface into an FAS1-owned texture,
+        // so releasing intermediate frames is safe and prevents stale-frame lag.
         ars1::CapturedFrame frame;
-        if (capture.TryAcquireFrame(frame)) {
-            lastSrv = frame.srv; // copia propria, continua valida apos liberar o frame
+        uint64_t acquiredFramesThisPoll = 0;
+        while (capture.TryAcquireFrame(frame)) {
+            if (acquiredFramesThisPoll > 0) {
+                ++captureQueueDroppedFramesInWindow;
+            }
+            lastSrv = frame.srv;
             lastW = frame.width;
             lastH = frame.height;
             pendingRedraw = true;
             pipeline.NotifyNewSourceFrame();
             ++captureFramesInWindow;
+            ++acquiredFramesThisPoll;
             capture.ReleaseFrame(frame);
         }
         if (!capture.HasImage()) lastSrv = nullptr;
+
+        // A capture can arrive while we were waiting without the DXGI handle
+        // in the wait set. Consume its signal only now that a redraw is pending.
+        if (frameLatencyHandle && !waitForFrameSlot && pendingRedraw) {
+            frameSlotReady =
+                ::WaitForSingleObject(frameLatencyHandle, 0) == WAIT_OBJECT_0;
+        }
 
         // Fora do jogo (Alt+Tab): esconde a imagem e devolve o mouse.
         const HWND fg = ::GetForegroundWindow();
@@ -1438,6 +1476,7 @@ int main(int argc, char** argv) {
         if (!targetForeground) {
             ++focusSkipLoopsInWindow;
             pendingRedraw = false;
+            lastSuccessfulPresent = {};
             if (shown) {
                 outputWindow.Hide();
                 performanceOverlay.Hide();
@@ -1521,6 +1560,16 @@ int main(int argc, char** argv) {
                                 ars1::LogError("D3D11 Present failed: " + ars1::FormatHResult(hr));
                             }
                         } else {
+                            const auto presentAt = std::chrono::steady_clock::now();
+                            if (lastSuccessfulPresent.time_since_epoch().count() != 0) {
+                                const double intervalMs = std::chrono::duration<double, std::milli>(
+                                    presentAt - lastSuccessfulPresent).count();
+                                if (std::isfinite(intervalMs) && intervalMs > 0.0 &&
+                                    intervalMs <= 5000.0) {
+                                    presentIntervalsMs.push_back(intervalMs);
+                                }
+                            }
+                            lastSuccessfulPresent = presentAt;
                             ++framesInWindow;
                         }
                     } else {
@@ -1538,6 +1587,24 @@ int main(int argc, char** argv) {
             timings.outputFps = static_cast<double>(framesInWindow) / elapsedSec;
             const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
             const double aiFps = static_cast<double>(aiFramesInWindow) / elapsedSec;
+            double frameTimeAverageMs = 0.0;
+            double frameTimeP95Ms = 0.0;
+            double frameTimeMaxMs = 0.0;
+            if (!presentIntervalsMs.empty()) {
+                std::sort(presentIntervalsMs.begin(), presentIntervalsMs.end());
+                double intervalTotalMs = 0.0;
+                for (const double intervalMs : presentIntervalsMs) {
+                    intervalTotalMs += intervalMs;
+                }
+                frameTimeAverageMs =
+                    intervalTotalMs / static_cast<double>(presentIntervalsMs.size());
+                const std::size_t p95Index = std::min(
+                    presentIntervalsMs.size() - 1u,
+                    static_cast<std::size_t>(std::ceil(
+                        static_cast<double>(presentIntervalsMs.size()) * 0.95)) - 1u);
+                frameTimeP95Ms = presentIntervalsMs[p95Index];
+                frameTimeMaxMs = presentIntervalsMs.back();
+            }
             const double aiOutputAgeMs = ars1::IsRlfnMode(config.mode)
                 ? pipeline.GetRlfnOutputAgeMs() : -1.0;
             char aiAgeLabel[32]{};
@@ -1569,11 +1636,15 @@ int main(int argc, char** argv) {
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | Render: %llu/%llu fail | focus-skip loops: %llu | no-image loops: %llu | Present fail: %llu | occluded: %llu | worker avg: %s ms (%llu) | infer avg: %s ms (%llu) | convert avg: %s ms (%llu) | readback avg: %s ms (%llu) | upload-call avg: %s ms (%llu) | GPU: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | Frame time avg/P95/max: %.2f/%.2f/%.2f ms | Capture queue drops: %llu | Render: %llu/%llu fail | focus-skip loops: %llu | no-image loops: %llu | Present fail: %llu | occluded: %llu | worker avg: %s ms (%llu) | infer avg: %s ms (%llu) | convert avg: %s ms (%llu) | readback avg: %s ms (%llu) | upload-call avg: %s ms (%llu) | GPU: %.2f ms",
                 timings.outputFps,
                 captureFps,
                 aiFps,
                 aiAgeLabel,
+                frameTimeAverageMs,
+                frameTimeP95Ms,
+                frameTimeMaxMs,
+                static_cast<unsigned long long>(captureQueueDroppedFramesInWindow),
                 static_cast<unsigned long long>(renderAttemptsInWindow),
                 static_cast<unsigned long long>(renderFailuresInWindow),
                 static_cast<unsigned long long>(focusSkipLoopsInWindow),
@@ -1590,8 +1661,11 @@ int main(int argc, char** argv) {
             if (config.overlayLevel > 0) {
                 ars1::PerformanceOverlayStats overlayStats{};
                 overlayStats.outputFps = timings.outputFps;
-                overlayStats.frameTimeMs = timings.outputFps > 0.0 ? 1000.0 / timings.outputFps : 0.0;
+                overlayStats.frameTimeMs = frameTimeAverageMs;
+                overlayStats.frameTimeP95Ms = frameTimeP95Ms;
+                overlayStats.frameTimeMaxMs = frameTimeMaxMs;
                 overlayStats.captureFps = captureFps;
+                overlayStats.captureQueueDrops = captureQueueDroppedFramesInWindow;
                 overlayStats.aiFps = aiFps;
                 overlayStats.aiAgeMs = aiOutputAgeMs;
                 overlayStats.gpuPipelineMs = timings.totalGpuMs;
@@ -1601,6 +1675,8 @@ int main(int argc, char** argv) {
             }
             framesInWindow = 0;
             captureFramesInWindow = 0;
+            captureQueueDroppedFramesInWindow = 0;
+            presentIntervalsMs.clear();
             aiFramesInWindow = 0;
             renderAttemptsInWindow = 0;
             renderFailuresInWindow = 0;
