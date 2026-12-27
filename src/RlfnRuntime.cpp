@@ -1495,6 +1495,10 @@ bool RlfnWorker::Start(RlfnRuntime* runtime) {
     m_hasInput = false;
     m_busy = false;
     m_hasOutput = false;
+    m_inputIsGpu = false;
+    m_completedIsGpu = false;
+    m_inputFenceValue = 0;
+    m_completedFenceValue = 0;
     m_completedOutput.clear();
     m_completedRgba.clear();
     m_completedError.clear();
@@ -1527,6 +1531,10 @@ void RlfnWorker::Stop() {
     m_hasInput = false;
     m_busy = false;
     m_hasOutput = false;
+    m_inputIsGpu = false;
+    m_completedIsGpu = false;
+    m_inputFenceValue = 0;
+    m_completedFenceValue = 0;
     m_input.clear();
     m_completedOutput.clear();
     m_completedRgba.clear();
@@ -1571,6 +1579,8 @@ bool RlfnWorker::Submit(
     }
     m_inputWidth = width;
     m_inputHeight = height;
+    m_inputIsGpu = false;
+    m_inputFenceValue = 0;
     m_inputCapturedAt = capturedAt.time_since_epoch().count() != 0
         ? capturedAt : std::chrono::steady_clock::now();
     m_hasInput = true;
@@ -1596,6 +1606,34 @@ bool RlfnWorker::Submit(
     m_input = std::move(input);
     m_inputWidth = width;
     m_inputHeight = height;
+    m_inputIsGpu = false;
+    m_inputFenceValue = 0;
+    m_inputCapturedAt = capturedAt.time_since_epoch().count() != 0
+        ? capturedAt : std::chrono::steady_clock::now();
+    m_hasInput = true;
+    m_busy = true;
+    m_cv.notify_one();
+    return true;
+}
+
+bool RlfnWorker::SubmitGpu(
+    uint32_t width,
+    uint32_t height,
+    uint64_t producerFenceValue,
+    std::chrono::steady_clock::time_point capturedAt) {
+    if (width == 0 || height == 0 || producerFenceValue == 0 ||
+        !m_runtime || !m_runtime->IsGpuInteropConfigured()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_stop || m_busy || m_hasInput || m_hasOutput || !m_runtime) {
+        return false;
+    }
+    m_input.clear();
+    m_inputWidth = width;
+    m_inputHeight = height;
+    m_inputIsGpu = true;
+    m_inputFenceValue = producerFenceValue;
     m_inputCapturedAt = capturedAt.time_since_epoch().count() != 0
         ? capturedAt : std::chrono::steady_clock::now();
     m_hasInput = true;
@@ -1615,7 +1653,7 @@ bool RlfnWorker::TryTakeCompleted(
     std::chrono::steady_clock::time_point& capturedAt,
     std::vector<float>* recycledInputBuffer) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_hasOutput) {
+    if (!m_hasOutput || m_completedIsGpu) {
         return false;
     }
     outputRgba.swap(m_completedRgba);
@@ -1634,6 +1672,36 @@ bool RlfnWorker::TryTakeCompleted(
     m_completedMs = 0.0;
     m_completedInferenceMs = 0.0;
     m_completedOutputConvertMs = 0.0;
+    m_hasOutput = false;
+    return true;
+}
+
+bool RlfnWorker::TryTakeCompletedGpu(
+    uint32_t& inputWidth,
+    uint32_t& inputHeight,
+    std::string& error,
+    double& workerMs,
+    double& inferenceMs,
+    std::chrono::steady_clock::time_point& capturedAt,
+    uint64_t& completionFenceValue) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_hasOutput || !m_completedIsGpu) {
+        return false;
+    }
+    inputWidth = m_inputWidth;
+    inputHeight = m_inputHeight;
+    capturedAt = m_completedCapturedAt;
+    completionFenceValue = m_completedFenceValue;
+    error = std::move(m_completedError);
+    workerMs = m_completedMs;
+    inferenceMs = m_completedInferenceMs;
+    m_completedError.clear();
+    m_completedMs = 0.0;
+    m_completedInferenceMs = 0.0;
+    m_completedOutputConvertMs = 0.0;
+    m_completedCapturedAt = {};
+    m_completedFenceValue = 0;
+    m_completedIsGpu = false;
     m_hasOutput = false;
     return true;
 }
@@ -1659,13 +1727,20 @@ void RlfnWorker::ThreadMain() {
         const uint32_t width = m_inputWidth;
         const uint32_t height = m_inputHeight;
         const auto capturedAt = m_inputCapturedAt;
+        const bool gpuInput = m_inputIsGpu;
+        const uint64_t producerFenceValue = m_inputFenceValue;
         RlfnRuntime* runtime = m_runtime;
         lock.unlock();
 
         const auto start = std::chrono::steady_clock::now();
         std::string error;
-        bool ok = runtime && runtime->Run(
-            inputData, width, height, m_completedOutput, error);
+        bool ok = false;
+        if (runtime && gpuInput) {
+            ok = runtime->RunGpuInterop(
+                width, height, producerFenceValue, producerFenceValue + 1u, error);
+        } else if (runtime) {
+            ok = runtime->Run(inputData, width, height, m_completedOutput, error);
+        }
         const auto inferenceFinished = std::chrono::steady_clock::now();
         const double inferenceMs = std::chrono::duration<double, std::milli>(
             inferenceFinished - start).count();
@@ -1673,7 +1748,7 @@ void RlfnWorker::ThreadMain() {
         const auto conversionStart = std::chrono::steady_clock::now();
         // Move the full NCHW-to-RGBA conversion off the render thread. The
         // renderer now only swaps this completed buffer and uploads it.
-        if (ok) {
+        if (ok && !gpuInput) {
             const uint32_t scale = runtime->GetScale();
             const uint64_t outputWidth = static_cast<uint64_t>(width) * scale;
             const uint64_t outputHeight = static_cast<uint64_t>(height) * scale;
@@ -1711,8 +1786,12 @@ void RlfnWorker::ThreadMain() {
         m_completedError = std::move(error);
         m_completedMs = elapsedMs;
         m_completedInferenceMs = inferenceMs;
-        m_completedOutputConvertMs = outputConvertMs;
+        m_completedOutputConvertMs = gpuInput ? 0.0 : outputConvertMs;
         m_completedCapturedAt = capturedAt;
+        m_completedIsGpu = gpuInput;
+        m_completedFenceValue = gpuInput ? producerFenceValue + 1u : 0u;
+        m_inputIsGpu = false;
+        m_inputFenceValue = 0;
         m_hasInput = false;
         m_busy = false;
         m_hasOutput = true;
