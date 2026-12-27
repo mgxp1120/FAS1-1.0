@@ -136,6 +136,7 @@ set(ARS1_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/D3DInteropSelfTest.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PerformanceOverlay.cpp"
 )
 
 set(ARS1_HEADERS
@@ -149,6 +150,7 @@ set(ARS1_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UpscalerPipeline.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RlfnRuntime.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/D3DInteropSelfTest.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PerformanceOverlay.h"
 )
 
 add_executable(ARS1
@@ -204,6 +206,8 @@ target_link_libraries(ARS1 PRIVATE
     user32
     gdi32
     windowsapp
+    pdh
+    psapi
 )
 
 if(ARS1_ENABLE_ONNXRUNTIME)

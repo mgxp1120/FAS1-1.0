@@ -26,6 +26,7 @@ constexpr int ID_STATUS = 1009;
 constexpr int ID_ASPECT = 1010;
 constexpr int ID_VSYNC = 1011;
 constexpr int ID_HOTKEY_HINT = 1012;
+constexpr int ID_OVERLAY_LEVEL = 1013;
 
 struct ResolutionProfile {
     const wchar_t* name;
@@ -55,6 +56,7 @@ HWND g_sharpnessValue = nullptr;
 HWND g_status = nullptr;
 HWND g_aspectCheck = nullptr;
 HWND g_vsyncCheck = nullptr;
+HWND g_overlayCombo = nullptr;
 HWND g_startButton = nullptr;
 HWND g_stopButton = nullptr;
 HWND g_refreshButton = nullptr;
@@ -105,6 +107,7 @@ void UpdateButtons() {
     if (g_windowCombo) ::EnableWindow(g_windowCombo, !running);
     if (g_profileCombo) ::EnableWindow(g_profileCombo, !running);
     if (g_backendCombo) ::EnableWindow(g_backendCombo, !running);
+    if (g_overlayCombo) ::EnableWindow(g_overlayCombo, !running);
     if (g_sharpnessSlider) ::EnableWindow(g_sharpnessSlider, !running);
     if (g_refreshButton) ::EnableWindow(g_refreshButton, !running);
 }
@@ -405,6 +408,8 @@ void StartEngine() {
         command += L" --vsync";
     else
         command += L" --no-vsync";
+    const LRESULT overlayLevel = ::SendMessageW(g_overlayCombo, CB_GETCURSEL, 0, 0);
+    command += L" --overlay-level " + std::to_wstring(overlayLevel == CB_ERR ? 3 : overlayLevel);
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -521,15 +526,27 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ::SendMessageW(g_vsyncCheck, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
         ::SendMessageW(g_vsyncCheck, BM_SETCHECK, BST_CHECKED, 0);
 
-        AddLabel(hwnd, 30, 415, 620, 45,
-            L"Perfis sao relativos a resolucao do monitor. Em 1080p: Qualidade 720p, "
-            L"Balanceado 630p e Desempenho 540p. Use janela ou janela sem bordas.");
+        AddLabel(hwnd, 30, 411, 620, 22, L"Overlay de desempenho");
+        g_overlayCombo = ::CreateWindowW(L"COMBOBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+            30, 435, 620, 150, hwnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_OVERLAY_LEVEL)), nullptr, nullptr);
+        ::SendMessageW(g_overlayCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
+        ::SendMessageW(g_overlayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Desligado"));
+        ::SendMessageW(g_overlayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Basico - FPS e tempo de quadro"));
+        ::SendMessageW(g_overlayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Desempenho - FPS, CPU e uso de GPU 3D"));
+        ::SendMessageW(g_overlayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Completo - CPU, GPU, RAM, VRAM e telemetria"));
+        ::SendMessageW(g_overlayCombo, CB_SETCURSEL, 3, 0);
 
-        g_startButton = AddButton(hwnd, ID_START, 30, 473, 210, 38, L"Iniciar upscaling");
-        g_stopButton = AddButton(hwnd, ID_STOP, 252, 473, 150, 38, L"Parar e restaurar");
-        g_status = AddLabel(hwnd, 30, 523, 620, 34, L"Carregando janelas...");
-        AddLabel(hwnd, 30, 558, 620, 24,
-            L"Atalho global: Ctrl + Alt + S  |  Para sair do upscaling e voltar aqui.");
+        AddLabel(hwnd, 30, 474, 620, 42,
+            L"Perfis sao relativos ao monitor. Em 1080p: Qualidade 720p, Balanceado 630p, Desempenho 540p. "
+            L"Use modo janela ou janela sem bordas.");
+
+        g_startButton = AddButton(hwnd, ID_START, 30, 528, 210, 38, L"Iniciar upscaling");
+        g_stopButton = AddButton(hwnd, ID_STOP, 252, 528, 150, 38, L"Parar e restaurar");
+        g_status = AddLabel(hwnd, 30, 577, 620, 30, L"Carregando janelas...");
+        AddLabel(hwnd, 30, 610, 620, 24,
+            L"Atalhos: Ctrl + Alt + S para parar  |  Ctrl + Shift + O para mostrar/ocultar o overlay.");
         RefreshWindows();
         UpdateButtons();
         return 0;
@@ -611,7 +628,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     g_window = ::CreateWindowExW(0, wc.lpszClassName, L"FAS1 - Upscaling",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 700, 630, nullptr, nullptr, instance, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, 700, 690, nullptr, nullptr, instance, nullptr);
     if (!g_window) return 1;
 
     g_stopHotkeyRegistered = ::RegisterHotKey(

@@ -40,8 +40,9 @@ struct AppConfig {
     bool keepAspectRatio = true;
     bool enableSharpen = true;
     bool captureCursor = true;      // Embed game cursor inside WGC captured frame
-    bool useVSync = true;           // true = synchronized presentation for steadier frame pacing
-    bool showOverlay = true;        // Toggled by hotkey (rendered by ImGui in Stage 4)
+    bool useVSync = true;           // synchronized presentation with a one-frame DXGI latency queue
+    uint32_t overlayLevel = 3;      // 0=off, 1=basic, 2=performance, 3=full
+    bool showOverlay = true;        // Toggled by Ctrl+Shift+O while the engine is running
 };
 
 struct FrameTimings {

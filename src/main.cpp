@@ -7,6 +7,7 @@
 #include "UpscalerPipeline.h"
 #include "RlfnRuntime.h"
 #include "D3DInteropSelfTest.h"
+#include "PerformanceOverlay.h"
 #include "CursorOverlay.h"
 #include <mmsystem.h>
 
@@ -93,11 +94,12 @@ void PrintUsage() {
         << "  ARS1.exe --no-sharpen                Disable RCAS\n"
         << "  ARS1.exe --vsync                     Enable VSync presentation (default)\n"
         << "  ARS1.exe --no-vsync                  Disable VSync presentation\n"
+        << "  ARS1.exe --overlay-level <0..3>      Overlay: off/basic/performance/full\n"
         << "  ARS1.exe --no-cursor                 Disable cursor capture\n"
         << "  ARS1.exe --stop-event <name>         Named event used by the FAS1 launcher\n"
         << "Hotkeys while running:\n"
         << "  Ctrl+Alt+S                           Stop upscaling and return to launcher\n"
-        << "  Ctrl+Shift+O                         Toggle overlay flag (UI arrives in Stage 4)\n";
+        << "  Ctrl+Shift+O                         Show/hide the performance overlay\n";
 }
 
 void PrintWindowList(const std::vector<ars1::WindowInfo>& windows) {
@@ -921,6 +923,15 @@ int main(int argc, char** argv) {
             config.useVSync = true;
         } else if (std::strcmp(arg, "--no-vsync") == 0) {
             config.useVSync = false;
+        } else if (std::strcmp(arg, "--overlay-level") == 0 && i + 1 < argc) {
+            char* endPtr = nullptr;
+            const unsigned long value = std::strtoul(argv[++i], &endPtr, 10);
+            if (!endPtr || *endPtr != '\\0' || value > 3ul) {
+                ars1::LogError("Invalid --overlay-level value (expected 0..3).");
+                return 1;
+            }
+            config.overlayLevel = static_cast<uint32_t>(value);
+            config.showOverlay = value != 0ul;
         } else if (std::strcmp(arg, "--no-cursor") == 0) {
             config.captureCursor = false;
         } else if (std::strcmp(arg, "--mode") == 0 && i + 1 < argc) {
@@ -1241,6 +1252,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    ars1::PerformanceOverlay performanceOverlay;
+    if (config.overlayLevel > 0 && !performanceOverlay.Initialize(
+            ::GetModuleHandleW(nullptr), outputWindow.GetMonitorRect(),
+            d3d.GetAdapter3(), config.overlayLevel)) {
+        ars1::LogInfo("Performance overlay could not initialize; upscaling will continue without it.");
+    }
+
     ars1::UpscalerPipeline pipeline;
     if (!pipeline.Initialize(d3d.GetDevice(), d3d.GetLinearClampSampler())) {
         return 1;
@@ -1314,7 +1332,9 @@ int main(int argc, char** argv) {
         ").");
     ars1::LogInfo(">>> Press Ctrl+Alt+S at any time to STOP upscaling and return to the launcher. <<<");
 
-    HANDLE waitHandles[1] = { capture.GetFrameEvent() };
+    HANDLE frameLatencyHandle = config.useVSync ? d3d.GetFrameLatencyWaitableObject() : nullptr;
+    HANDLE waitHandles[2] = { capture.GetFrameEvent(), frameLatencyHandle };
+    const DWORD waitHandleCount = frameLatencyHandle ? 2u : 1u;
     auto fpsWindowStart = std::chrono::steady_clock::now();
     uint64_t framesInWindow = 0;
     uint64_t captureFramesInWindow = 0;
@@ -1342,6 +1362,7 @@ int main(int argc, char** argv) {
     ID3D11ShaderResourceView* lastSrv = nullptr;
     uint32_t lastW = 0, lastH = 0;
     bool shown = false;
+    bool pendingRedraw = false;
     bool warned = false;
     ::timeBeginPeriod(1);
     ::SetForegroundWindow(target.hwnd);
@@ -1349,7 +1370,12 @@ int main(int argc, char** argv) {
     while (!g_stopRequested.load(std::memory_order_acquire) && !capture.IsTargetClosed() &&
            (!g_externalStopEvent || ::WaitForSingleObject(g_externalStopEvent, 0) != WAIT_OBJECT_0)) {
         const DWORD waitResult = ::MsgWaitForMultipleObjects(
-            1, waitHandles, FALSE, 4, QS_ALLINPUT);
+            waitHandleCount, waitHandles, FALSE, 4, QS_ALLINPUT);
+        // When VSync is enabled, wait for DXGI's one-frame queue slot before
+        // doing expensive capture processing and submitting another frame.
+        const bool frameSlotReady = !frameLatencyHandle ||
+            waitResult == WAIT_OBJECT_0 + 1u ||
+            ::WaitForSingleObject(frameLatencyHandle, 0) == WAIT_OBJECT_0;
 
         MSG msg{};
         while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -1365,6 +1391,8 @@ int main(int argc, char** argv) {
                 }
                 if (msg.wParam == ars1::kHotkeyOverlayId) {
                     config.showOverlay = !config.showOverlay;
+                    if (config.showOverlay && shown) performanceOverlay.Show();
+                    else performanceOverlay.Hide();
                     ars1::LogInfo(std::string("Overlay toggled: ") + (config.showOverlay ? "ON" : "OFF"));
                 }
             }
@@ -1377,13 +1405,12 @@ int main(int argc, char** argv) {
         }
 
         (void)waitResult;
-        bool redraw = false;
         ars1::CapturedFrame frame;
         if (capture.TryAcquireFrame(frame)) {
             lastSrv = frame.srv; // copia propria, continua valida apos liberar o frame
             lastW = frame.width;
             lastH = frame.height;
-            redraw = true;
+            pendingRedraw = true;
             pipeline.NotifyNewSourceFrame();
             ++captureFramesInWindow;
             capture.ReleaseFrame(frame);
@@ -1404,7 +1431,13 @@ int main(int argc, char** argv) {
         }
         if (!targetForeground) {
             ++focusSkipLoopsInWindow;
-            if (shown) { outputWindow.Hide(); cursor.Release(); shown = false; }
+            pendingRedraw = false;
+            if (shown) {
+                outputWindow.Hide();
+                performanceOverlay.Hide();
+                cursor.Release();
+                shown = false;
+            }
         } else {
             // Run the capture watchdog even before the first image arrives.
             // Otherwise a frame-pool stall during startup could never recover.
@@ -1414,10 +1447,16 @@ int main(int argc, char** argv) {
                 (void)capture.RecoverIfStalled(std::chrono::seconds(10));
             }
             if (lastSrv) {
-                if (!shown) { outputWindow.Show(); shown = true; redraw = true; }
-                if (config.captureCursor && cursor.Update(target.hwnd)) redraw = true;
-                if (ars1::IsRlfnMode(config.mode) && pipeline.NeedsRlfnPump()) redraw = true;
-                if (redraw) {
+                if (!shown) {
+                    outputWindow.Show();
+                    shown = true;
+                    pendingRedraw = true;
+                    if (config.showOverlay && config.overlayLevel > 0) performanceOverlay.Show();
+                }
+                if (config.captureCursor && cursor.Update(target.hwnd)) pendingRedraw = true;
+                if (ars1::IsRlfnMode(config.mode) && pipeline.NeedsRlfnPump()) pendingRedraw = true;
+                if (pendingRedraw && frameSlotReady) {
+                    pendingRedraw = false;
                     ++renderAttemptsInWindow;
                     const ars1::ViewportRect dstVp = outputWindow.ComputeViewportRect(
                         lastW, lastH, config.keepAspectRatio);
@@ -1542,6 +1581,18 @@ int main(int argc, char** argv) {
                 uploadLabel, static_cast<unsigned long long>(uploadSamples),
                 timings.totalGpuMs);
             ars1::LogInfo(statsBuf);
+            if (config.overlayLevel > 0) {
+                ars1::PerformanceOverlayStats overlayStats{};
+                overlayStats.outputFps = timings.outputFps;
+                overlayStats.frameTimeMs = timings.outputFps > 0.0 ? 1000.0 / timings.outputFps : 0.0;
+                overlayStats.captureFps = captureFps;
+                overlayStats.aiFps = aiFps;
+                overlayStats.aiAgeMs = aiOutputAgeMs;
+                overlayStats.gpuPipelineMs = timings.totalGpuMs;
+                performanceOverlay.Update(overlayStats);
+                if (config.showOverlay && shown) performanceOverlay.Show();
+                else performanceOverlay.Hide();
+            }
             framesInWindow = 0;
             captureFramesInWindow = 0;
             aiFramesInWindow = 0;
@@ -1573,6 +1624,8 @@ int main(int argc, char** argv) {
     }
 
     cursor.Release();
+    performanceOverlay.Hide();
+    performanceOverlay.Destroy();
     ::timeEndPeriod(1);
     capture.Stop();
     pipeline.Shutdown();

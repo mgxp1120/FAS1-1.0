@@ -13,6 +13,9 @@ D3D11Context::~D3D11Context() {
 void D3D11Context::Shutdown() {
     m_backBufferRtv = nullptr;
     m_swapChain = nullptr;
+    m_dxgiAdapter3 = nullptr;
+    m_frameLatencyWaitableObject = nullptr;
+    m_swapChainFlags = 0;
     m_linearClampSampler = nullptr;
     m_winrtDevice = nullptr;
     m_dxgiFactory = nullptr;
@@ -86,6 +89,10 @@ bool D3D11Context::InitializeDeviceOnly() {
 
         winrt::com_ptr<IDXGIAdapter> adapter;
         if (SUCCEEDED(dxgiDevice1->GetAdapter(adapter.put()))) {
+            winrt::com_ptr<IDXGIAdapter3> adapter3;
+            if (SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.put())))) {
+                m_dxgiAdapter3.copy_from(adapter3.get());
+            }
             DXGI_ADAPTER_DESC desc{};
             if (SUCCEEDED(adapter->GetDesc(&desc))) {
                 LogInfo("GPU: " + ToUtf8(desc.Description));
@@ -182,18 +189,42 @@ bool D3D11Context::CreateSwapChain(HWND outputHwnd, uint32_t width, uint32_t hei
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    desc.Flags = m_tearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+    // Flip-model waitable swap chain: cap queued frames at one and let the
+    // render loop wait for a slot instead of building latency under load.
+    m_swapChainFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT |
+        (m_tearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
+    desc.Flags = m_swapChainFlags;
 
     HRESULT hr = m_dxgiFactory->CreateSwapChainForHwnd(
-        m_device.get(),
-        outputHwnd,
-        &desc,
-        nullptr,
-        nullptr,
-        m_swapChain.put());
+        m_device.get(), outputHwnd, &desc, nullptr, nullptr, m_swapChain.put());
+    if (FAILED(hr)) {
+        // Older WDDM / driver combinations may reject the waitable-object flag.
+        // Retry with the original flip-model path rather than failing startup.
+        m_swapChainFlags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        desc.Flags = m_swapChainFlags;
+        hr = m_dxgiFactory->CreateSwapChainForHwnd(
+            m_device.get(), outputHwnd, &desc, nullptr, nullptr, m_swapChain.put());
+        if (SUCCEEDED(hr)) {
+            LogInfo("DXGI frame-latency waitable object unavailable; using standard flip-model pacing.");
+        }
+    }
     if (FAILED(hr)) {
         LogError("CreateSwapChainForHwnd failed: " + FormatHResult(hr));
         return false;
+    }
+
+    // Prefer a single queued frame. The returned handle is owned by DXGI and
+    // remains valid until the swap chain is destroyed.
+    winrt::com_ptr<IDXGISwapChain2> swapChain2;
+    if (SUCCEEDED(m_swapChain->QueryInterface(IID_PPV_ARGS(swapChain2.put()))) &&
+        (m_swapChainFlags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0u) {
+        const HRESULT latencyHr = swapChain2->SetMaximumFrameLatency(1);
+        if (SUCCEEDED(latencyHr)) {
+            m_frameLatencyWaitableObject = swapChain2->GetFrameLatencyWaitableObject();
+        }
+        if (!m_frameLatencyWaitableObject) {
+            LogInfo("DXGI frame-latency handle unavailable; standard VSync remains enabled.");
+        }
     }
 
     // Disable Alt+Enter exclusive fullscreen hijacking.
@@ -216,8 +247,7 @@ bool D3D11Context::ResizeSwapChain(uint32_t width, uint32_t height) {
     m_context->ClearState();
     m_context->Flush();
 
-    const UINT flags = m_tearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
-    const HRESULT hr = m_swapChain->ResizeBuffers(2, newW, newH, DXGI_FORMAT_B8G8R8A8_UNORM, flags);
+    const HRESULT hr = m_swapChain->ResizeBuffers(2, newW, newH, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
     if (FAILED(hr)) {
         LogError("ResizeBuffers failed: " + FormatHResult(hr));
         return false;
