@@ -268,6 +268,21 @@ a zero from an idle frame as though it were a zero-millisecond inference. The
 GPU value remains the timer's non-blocking smoothed estimate, not a measurement
 of the complete frame's CPU or presentation latency.
 
+The worker timing is now split into three values: total worker time, ONNX
+Runtime inference-call time, and CPU NCHW-to-RGBA8 output-conversion time.
+The render log reports separate one-second averages for inference and output
+conversion, while preserving total worker time for adaptive input-quality
+decisions. This makes the next optimization decision evidence-based: a large
+inference value points toward the model/provider/GPU path; a large conversion
+value points toward CPU memory traffic and pixel packing. The inference-call
+measurement includes provider synchronization performed inside
+`Ort::Session::Run`; it is not a pure GPU kernel timestamp.
+The RLFN worker thread also runs at below-normal Windows thread priority so
+CPU-side inference submission and output conversion yield to the game's
+normal-priority render/capture work. This is a CPU scheduling safeguard only;
+it does not lower DirectML GPU queue priority or guarantee a GPU-frame-time
+improvement.
+
 The foreground gate is process-aware: a popup or secondary top-level window
 belonging to the selected game's process is still treated as game focus. This
 avoids hiding the output when a game changes the foreground HWND for an
