@@ -11,6 +11,7 @@
 #include <vector>
 #include <winrt/base.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3d12.h>
 #include <windows.h>
 
@@ -88,6 +89,23 @@ public:
         uint32_t height,
         std::string& error);
 
+    // Configures the shared D3D11-texture / D3D12-tensor bridge. The shared
+    // textures and fence must stay alive until the worker has drained.
+    bool ConfigureGpuInterop(
+        ID3D11Texture2D* inputTexture,
+        ID3D11Texture2D* outputTexture,
+        ID3D11Fence* sharedFence,
+        uint32_t width,
+        uint32_t height,
+        std::string& error);
+    bool RunGpuInterop(
+        uint32_t width,
+        uint32_t height,
+        uint64_t producerFenceValue,
+        uint64_t completionFenceValue,
+        std::string& error);
+    bool IsGpuInteropConfigured() const noexcept;
+
 private:
 #ifdef ARS1_HAS_ONNXRUNTIME
     Ort::Env m_env;
@@ -99,6 +117,22 @@ private:
     winrt::com_ptr<IDMLDevice> m_dmlDevice;
     HMODULE m_dmlModule = nullptr;
     const void* m_dmlApi = nullptr;
+
+    // Reusable GPU-resident conversion bridge. D3D11 owns the shared RGBA8
+    // textures/fence; D3D12 owns planar NCHW buffers and runs DirectML.
+    winrt::com_ptr<ID3D12Resource> m_gpuSharedInputTexture;
+    winrt::com_ptr<ID3D12Resource> m_gpuSharedOutputTexture;
+    winrt::com_ptr<ID3D12Resource> m_gpuInputTensor;
+    winrt::com_ptr<ID3D12Resource> m_gpuOutputTensor;
+    winrt::com_ptr<ID3D12Fence> m_gpuSharedFence;
+    winrt::com_ptr<ID3D12RootSignature> m_gpuRootSignature;
+    winrt::com_ptr<ID3D12PipelineState> m_gpuRgbaToTensorPso;
+    winrt::com_ptr<ID3D12PipelineState> m_gpuTensorToRgbaPso;
+    winrt::com_ptr<ID3D12DescriptorHeap> m_gpuDescriptorHeap;
+    UINT m_gpuDescriptorIncrement = 0;
+    uint32_t m_gpuInteropWidth = 0;
+    uint32_t m_gpuInteropHeight = 0;
+    bool m_gpuInteropConfigured = false;
 #endif
     RlfnExecutionProvider m_provider = RlfnExecutionProvider::Cpu;
     uint32_t m_scale = 4;
@@ -129,6 +163,13 @@ public:
         uint32_t width,
         uint32_t height,
         std::chrono::steady_clock::time_point capturedAt = std::chrono::steady_clock::now());
+    // GPU submissions reference the runtime's configured shared textures;
+    // only dimensions, timestamp and fence value cross the worker boundary.
+    bool SubmitGpu(
+        uint32_t width,
+        uint32_t height,
+        uint64_t producerFenceValue,
+        std::chrono::steady_clock::time_point capturedAt = std::chrono::steady_clock::now());
 
     // Returns true only when a new inference result (or error) is ready.
     // The original capture timestamp is returned so stale inference results
@@ -144,6 +185,14 @@ public:
         double& outputConvertMs,
         std::chrono::steady_clock::time_point& capturedAt,
         std::vector<float>* recycledInputBuffer = nullptr);
+    bool TryTakeCompletedGpu(
+        uint32_t& inputWidth,
+        uint32_t& inputHeight,
+        std::string& error,
+        double& workerMs,
+        double& inferenceMs,
+        std::chrono::steady_clock::time_point& capturedAt,
+        uint64_t& completionFenceValue);
 
 private:
     void ThreadMain();
@@ -156,6 +205,10 @@ private:
     bool m_hasInput = false;
     bool m_busy = false;
     bool m_hasOutput = false;
+    bool m_inputIsGpu = false;
+    bool m_completedIsGpu = false;
+    uint64_t m_inputFenceValue = 0;
+    uint64_t m_completedFenceValue = 0;
     uint32_t m_inputWidth = 0;
     uint32_t m_inputHeight = 0;
     std::chrono::steady_clock::time_point m_inputCapturedAt{};
