@@ -323,6 +323,14 @@ std::vector<std::wstring> PerformanceOverlay::BuildLines() const {
     }
     lines.emplace_back(text);
 
+    if (m_stats.dynamicResolutionActive) {
+        std::swprintf(text, std::size(text),
+            L"Resolucao do jogo: %ux%u | meta: %u FPS | escala: %.1f%%",
+            m_stats.gameWidth, m_stats.gameHeight, m_stats.dynamicTargetFps,
+            static_cast<double>(m_stats.dynamicScalePermille) / 10.0);
+        lines.emplace_back(text);
+    }
+
     if (m_detailLevel >= 2) {
         const std::wstring cpu = FormatOneDecimal(m_cpuPercent, L"%");
         const std::wstring gpu = FormatOneDecimal(m_gpu3dPercent, L"%");
