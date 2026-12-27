@@ -19,11 +19,6 @@ CaptureSession::~CaptureSession() {
 }
 
 void CaptureSession::ResetTextureCache() {
-    m_cachedSourcePtrs.fill(nullptr);
-    for (auto& directSrv : m_cachedDirectSrvs) {
-        directSrv = nullptr;
-    }
-    m_nextDirectSrvSlot = 0;
     m_fallbackCopySrv = nullptr;
     m_fallbackCopyTex = nullptr;
     m_fallbackWidth = 0;
@@ -314,42 +309,9 @@ ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
         return nullptr;
     }
 
-    // Most borderless games already provide a client-sized WGC surface. When
-    // the entire frame is needed and the driver marks it shader-readable, keep
-    // an SRV to the capture texture itself instead of issuing a GPU copy.
-    if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0u &&
-        left == 0u && top == 0u && w == contentWidth && h == contentHeight) {
-        for (std::size_t i = 0; i < m_cachedSourcePtrs.size(); ++i) {
-            if (m_cachedSourcePtrs[i] == captureTex && m_cachedDirectSrvs[i]) {
-                return m_cachedDirectSrvs[i].get();
-            }
-        }
-
-        winrt::com_ptr<ID3D11ShaderResourceView> directSrv;
-        const HRESULT directHr = m_d3dDevice->CreateShaderResourceView(
-            captureTex, nullptr, directSrv.put());
-        if (SUCCEEDED(directHr) && directSrv) {
-            const std::size_t slot =
-                m_nextDirectSrvSlot++ % m_cachedDirectSrvs.size();
-            m_cachedSourcePtrs[slot] = captureTex;
-            m_cachedDirectSrvs[slot] = std::move(directSrv);
-            static bool loggedDirectCapture = false;
-            if (!loggedDirectCapture) {
-                LogInfo("CaptureSession is using cached direct WGC shader resources (no per-frame capture copy).");
-                loggedDirectCapture = true;
-            }
-            return m_cachedDirectSrvs[slot].get();
-        }
-    }
-
-    // The capture texture is not directly shader-readable or needs cropping.
-    // Release direct views before using the existing exact-size copy path.
-    m_cachedSourcePtrs.fill(nullptr);
-    for (auto& directSrv : m_cachedDirectSrvs) {
-        directSrv = nullptr;
-    }
-    m_nextDirectSrvSlot = 0;
-
+    // Copy into an FAS1-owned texture before the WGC frame is checked back
+    // into the pool. The renderer must not retain the capture surface after
+    // ReleaseFrame(), because Windows may reuse that surface for a later frame.
     // Fallback GPU-only copy path (no CPU readback, no per-frame allocation).
     if (!m_fallbackCopyTex || !m_fallbackCopySrv ||
         m_fallbackWidth != w || m_fallbackHeight != h || m_fallbackFormat != desc.Format) {
