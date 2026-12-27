@@ -1068,6 +1068,8 @@ int main(int argc, char** argv) {
             uint32_t completedWidth = 0, completedHeight = 0;
             std::string error;
             double elapsedMs = 0.0;
+            double inferenceMs = 0.0;
+            double outputConvertMs = 0.0;
             std::chrono::steady_clock::time_point completedCapturedAt{};
             std::vector<float> recycledInput;
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(3);
@@ -1075,7 +1077,7 @@ int main(int argc, char** argv) {
             while (std::chrono::steady_clock::now() < deadline) {
                 if (worker.TryTakeCompleted(
                         outputRgba, completedWidth, completedHeight, error, elapsedMs,
-                        completedCapturedAt, &recycledInput)) {
+                        inferenceMs, outputConvertMs, completedCapturedAt, &recycledInput)) {
                     completed = true;
                     break;
                 }
@@ -1291,9 +1293,13 @@ int main(int argc, char** argv) {
     bool focusStateKnown = false;
     bool previousTargetForeground = false;
     double workerMsTotal = 0.0;
+    double inferenceMsTotal = 0.0;
+    double outputConvertMsTotal = 0.0;
     double readbackMsTotal = 0.0;
     double uploadMsTotal = 0.0;
     uint64_t workerSamples = 0;
+    uint64_t inferenceSamples = 0;
+    uint64_t outputConvertSamples = 0;
     uint64_t readbackSamples = 0;
     uint64_t uploadSamples = 0;
     ars1::FrameTimings timings{};
@@ -1399,6 +1405,14 @@ int main(int argc, char** argv) {
                             workerMsTotal += timings.aiMs;
                             ++workerSamples;
                         }
+                        if (timings.aiInferenceMs > 0.0) {
+                            inferenceMsTotal += timings.aiInferenceMs;
+                            ++inferenceSamples;
+                        }
+                        if (timings.aiConvertMs > 0.0) {
+                            outputConvertMsTotal += timings.aiConvertMs;
+                            ++outputConvertSamples;
+                        }
                         if (timings.aiReadbackMs > 0.0) {
                             readbackMsTotal += timings.aiReadbackMs;
                             ++readbackSamples;
@@ -1460,17 +1474,21 @@ int main(int argc, char** argv) {
                 }
             };
             char workerLabel[24]{};
+            char inferenceLabel[24]{};
+            char convertLabel[24]{};
             char readbackLabel[24]{};
             char uploadLabel[24]{};
             formatAverageMs(workerLabel, sizeof(workerLabel), workerMsTotal, workerSamples);
+            formatAverageMs(inferenceLabel, sizeof(inferenceLabel), inferenceMsTotal, inferenceSamples);
+            formatAverageMs(convertLabel, sizeof(convertLabel), outputConvertMsTotal, outputConvertSamples);
             formatAverageMs(readbackLabel, sizeof(readbackLabel), readbackMsTotal, readbackSamples);
             formatAverageMs(uploadLabel, sizeof(uploadLabel), uploadMsTotal, uploadSamples);
 
-            char statsBuf[640]{};
+            char statsBuf[800]{};
             std::snprintf(
                 statsBuf,
                 sizeof(statsBuf),
-                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | Render: %llu/%llu fail | focus-skip loops: %llu | no-image loops: %llu | Present fail: %llu | occluded: %llu | worker avg: %s ms (%llu) | readback avg: %s ms (%llu) | upload-call avg: %s ms (%llu) | GPU: %.2f ms",
+                "Present FPS: %.1f | Capture FPS: %.1f | AI FPS: %.2f | AI age: %s | Render: %llu/%llu fail | focus-skip loops: %llu | no-image loops: %llu | Present fail: %llu | occluded: %llu | worker avg: %s ms (%llu) | infer avg: %s ms (%llu) | convert avg: %s ms (%llu) | readback avg: %s ms (%llu) | upload-call avg: %s ms (%llu) | GPU: %.2f ms",
                 timings.outputFps,
                 captureFps,
                 aiFps,
@@ -1482,6 +1500,8 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(presentFailuresInWindow),
                 static_cast<unsigned long long>(occludedPresentsInWindow),
                 workerLabel, static_cast<unsigned long long>(workerSamples),
+                inferenceLabel, static_cast<unsigned long long>(inferenceSamples),
+                convertLabel, static_cast<unsigned long long>(outputConvertSamples),
                 readbackLabel, static_cast<unsigned long long>(readbackSamples),
                 uploadLabel, static_cast<unsigned long long>(uploadSamples),
                 timings.totalGpuMs);
@@ -1496,9 +1516,13 @@ int main(int argc, char** argv) {
             presentFailuresInWindow = 0;
             occludedPresentsInWindow = 0;
             workerMsTotal = 0.0;
+            inferenceMsTotal = 0.0;
+            outputConvertMsTotal = 0.0;
             readbackMsTotal = 0.0;
             uploadMsTotal = 0.0;
             workerSamples = 0;
+            inferenceSamples = 0;
+            outputConvertSamples = 0;
             readbackSamples = 0;
             uploadSamples = 0;
             fpsWindowStart = now;
