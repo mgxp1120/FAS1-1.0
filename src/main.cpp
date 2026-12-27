@@ -1937,6 +1937,10 @@ int main(int argc, char** argv) {
                             lastH = 0;
                             pendingRedraw = false;
                             lastSuccessfulPresent = {};
+                            // Bump the source sequence immediately so an RLFN
+                            // inference from the old window size cannot be shown
+                            // while WGC rebuilds its frame pool for the new size.
+                            pipeline.NotifyNewSourceFrame(now);
 
                             ars1::LogInfo(
                                 "Dynamic resolution changed game client to " +
