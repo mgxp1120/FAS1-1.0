@@ -521,12 +521,16 @@ bool UpscalerPipeline::RunRlfnInference(
     uint32_t targetWidth,
     uint32_t targetHeight,
     double& workerMs,
+    double& inferenceMs,
+    double& convertMs,
     double& readbackMs,
     double& uploadMs,
     bool& outputUpdated,
     std::string& error) {
     error.clear();
     workerMs = 0.0;
+    inferenceMs = 0.0;
+    convertMs = 0.0;
     readbackMs = 0.0;
     uploadMs = 0.0;
     outputUpdated = false;
@@ -542,10 +546,15 @@ bool UpscalerPipeline::RunRlfnInference(
     uint32_t completedInputWidth = 0;
     uint32_t completedInputHeight = 0;
     std::chrono::steady_clock::time_point completedCapturedAt{};
+    double completedInferenceMs = 0.0;
+    double completedConvertMs = 0.0;
     std::string workerError;
     if (m_rlfnWorker.TryTakeCompleted(
             m_rlfnRgba, completedInputWidth, completedInputHeight,
-            workerError, workerMs, completedCapturedAt, &m_rlfnInput)) {
+            workerError, workerMs, completedInferenceMs, completedConvertMs,
+            completedCapturedAt, &m_rlfnInput)) {
+        inferenceMs = completedInferenceMs;
+        convertMs = completedConvertMs;
         if (!workerError.empty()) {
             ++m_rlfnConsecutiveFailures;
             if (m_rlfnConsecutiveFailures >= 3u) {
@@ -996,6 +1005,8 @@ bool UpscalerPipeline::RenderFrame(
     const AppConfig& config,
     FrameTimings& timings) {
     timings.aiFrameProduced = false;
+    timings.aiInferenceMs = 0.0;
+    timings.aiConvertMs = 0.0;
     timings.aiReadbackMs = 0.0;
     timings.aiUploadMs = 0.0;
     const auto reportRenderFailure = [&](const char* stage) {
@@ -1040,13 +1051,18 @@ bool UpscalerPipeline::RenderFrame(
     if (IsRlfnMode(config.mode)) {
         std::string aiError;
         double workerMs = 0.0;
+        double inferenceMs = 0.0;
+        double convertMs = 0.0;
         double readbackMs = 0.0;
         double uploadMs = 0.0;
         bool aiFrameProduced = false;
         const bool hasUsableOutput = RunRlfnInference(
             context, captureSrv, srcWidth, srcHeight, dstW, dstH,
-            workerMs, readbackMs, uploadMs, aiFrameProduced, aiError);
+            workerMs, inferenceMs, convertMs, readbackMs, uploadMs,
+            aiFrameProduced, aiError);
         timings.aiMs = workerMs;
+        timings.aiInferenceMs = inferenceMs;
+        timings.aiConvertMs = convertMs;
         timings.aiReadbackMs = readbackMs;
         timings.aiUploadMs = uploadMs;
         timings.aiFrameProduced = aiFrameProduced;
