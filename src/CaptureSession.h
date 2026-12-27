@@ -11,6 +11,23 @@
 
 namespace ars1 {
 
+// Validate a full-size WGC copy rectangle without unsigned overflow. A
+// partial source rectangle would leave the remainder of the destination with
+// undefined or previously copied pixels.
+constexpr bool IsCaptureCopyRegionValid(
+    uint32_t sourceWidth,
+    uint32_t sourceHeight,
+    uint32_t left,
+    uint32_t top,
+    uint32_t copyWidth,
+    uint32_t copyHeight) noexcept {
+    return sourceWidth > 0u && sourceHeight > 0u &&
+        copyWidth > 0u && copyHeight > 0u &&
+        left <= sourceWidth && top <= sourceHeight &&
+        copyWidth <= sourceWidth - left &&
+        copyHeight <= sourceHeight - top;
+}
+
 struct CapturedFrame {
     // Valid until ReleaseFrame() is called (or object goes out of scope).
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame frame{ nullptr };
@@ -52,7 +69,12 @@ public:
     HWND GetTargetHwnd() const { return m_targetHwnd; }
 
 private:
-    ID3D11ShaderResourceView* GetOrCreateSrvForTexture(ID3D11Texture2D* captureTex, uint32_t w, uint32_t h);
+    ID3D11ShaderResourceView* GetOrCreateSrvForTexture(
+        ID3D11Texture2D* captureTex,
+        uint32_t w,
+        uint32_t h,
+        uint32_t contentWidth,
+        uint32_t contentHeight);
     void ResetTextureCache();
 
     ID3D11Device* m_d3dDevice = nullptr;
