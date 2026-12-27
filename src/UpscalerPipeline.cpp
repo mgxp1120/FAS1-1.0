@@ -166,7 +166,8 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t modelScale,
     uint32_t scalePermille) noexcept {
     if (targetWidth == 0 || targetHeight == 0 ||
-        modelScale == 0 || scalePermille == 0) {
+        (modelScale != 2u && modelScale != 4u) ||
+        scalePermille == 0u || scalePermille > 1000u) {
         return {};
     }
 
