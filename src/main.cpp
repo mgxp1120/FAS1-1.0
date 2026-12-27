@@ -450,8 +450,10 @@ bool RunRlfnFreshnessSelfTest() {
     dynamicController.Commit(650u, controlStart + std::chrono::seconds(2));
     uint32_t upscaleCandidate = dynamicController.GetCurrentScalePermille();
     for (uint32_t sample = 1; sample <= 5u; ++sample) {
+        // Exact-target capture rate must still permit slow resolution
+        // exploration on monitors that cap WGC updates at the display refresh.
         upscaleCandidate = dynamicController.Observe(
-            70.0, controlStart + std::chrono::seconds(2u + sample));
+            60.0, controlStart + std::chrono::seconds(2u + sample));
     }
     const bool upscaleHysteresisCorrect = upscaleCandidate == 700u;
     uint32_t scaledWidth = 0;
@@ -1555,7 +1557,7 @@ int main(int argc, char** argv) {
             dynamicConfig.maxScalePermille = 1000u;
             dynamicConfig.stepPermille = 50u;
             dynamicConfig.downscaleThresholdPermille = 920u;
-            dynamicConfig.upscaleThresholdPermille = 1080u;
+            dynamicConfig.upscaleThresholdPermille = 980u;
             dynamicConfig.downscaleConfirmSamples = 2u;
             dynamicConfig.upscaleConfirmSamples = 5u;
             dynamicConfig.changeCooldown = std::chrono::milliseconds(2500);
