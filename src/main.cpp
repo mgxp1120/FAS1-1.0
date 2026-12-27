@@ -85,7 +85,7 @@ void PrintUsage() {
         << "  ARS1.exe --rlfn-provider cpu|dml     Select provider for RLFN selftest/benchmark (default cpu)\n"
         << "  ARS1.exe --list-windows              List capturable windows\n"
         << "  ARS1.exe --window <index|text>       Capture window by index or title substring\n"
-        << "  ARS1.exe --mode quality|performance  quality = FSR 1 (default), performance = Bilinear+RCAS\n"
+        << "  ARS1.exe --mode quality|performance|rlfn|rlfn-x4  RLFN requires --experimental-rlfn\n"
         << "  ARS1.exe --sharpness <0.0..2.0>      RCAS sharpness in stops (0.0 = max, default 0.25)\n"
         << "  ARS1.exe --stretch                   Fill the screen (default keeps aspect ratio)\n"
         << "  ARS1.exe --resize <WxH>              Resize the game window before upscaling\n"
