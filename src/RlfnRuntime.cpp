@@ -1077,33 +1077,10 @@ void RlfnWorker::ThreadMain() {
                 error = "RLFN worker output dimensions or tensor size are invalid.";
                 ok = false;
             } else {
-                try {
-                    m_completedRgba.resize(static_cast<std::size_t>(expectedRgbaBytes));
-                } catch (const std::bad_alloc&) {
-                    error = "Not enough memory to convert the RLFN output frame to RGBA8.";
+                if (!ConvertRlfnNchwToRgba8(
+                        m_completedOutput, static_cast<std::size_t>(outputPixels),
+                        m_completedRgba, error)) {
                     ok = false;
-                }
-
-                if (ok) {
-                    const std::size_t planeSize = static_cast<std::size_t>(outputPixels);
-                    for (std::size_t i = 0; i < planeSize; ++i) {
-                        const float r = m_completedOutput[i];
-                        const float g = m_completedOutput[planeSize + i];
-                        const float b = m_completedOutput[planeSize * 2u + i];
-                        if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
-                            error = "RLFN produced NaN or infinite pixel values; frame rejected.";
-                            ok = false;
-                            break;
-                        }
-                        const std::size_t dst = i * 4u;
-                        m_completedRgba[dst] = static_cast<uint8_t>(
-                            std::clamp(r, 0.0f, 255.0f) + 0.5f);
-                        m_completedRgba[dst + 1u] = static_cast<uint8_t>(
-                            std::clamp(g, 0.0f, 255.0f) + 0.5f);
-                        m_completedRgba[dst + 2u] = static_cast<uint8_t>(
-                            std::clamp(b, 0.0f, 255.0f) + 0.5f);
-                        m_completedRgba[dst + 3u] = 255u;
-                    }
                 }
             }
         }
