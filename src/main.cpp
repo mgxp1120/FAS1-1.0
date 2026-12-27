@@ -326,6 +326,13 @@ bool RunRlfnFreshnessSelfTest() {
         invalidModelScale.width == 0u && invalidModelScale.height == 0u &&
         invalidRatio.width == 0u && invalidRatio.height == 0u;
 
+    const bool adaptiveQualityStepsCorrect =
+        ars1::ComputeNextRlfnAdaptiveScale(1000u, 1500.0) == 667u &&
+        ars1::ComputeNextRlfnAdaptiveScale(667u, 1500.0) == 500u &&
+        ars1::ComputeNextRlfnAdaptiveScale(500u, 2100.0) == 500u &&
+        ars1::ComputeNextRlfnAdaptiveScale(1000u, 899.0) == 1000u &&
+        ars1::ComputeNextRlfnAdaptiveScale(667u, 0.0) == 667u;
+
     if (!freshFrameAccepted || !expiredFrameRejected ||
         !missingTimestampRejected || !futureTimestampRejected ||
         !fullCaptureRegionAccepted || !offsetClientRegionAccepted ||
@@ -333,11 +340,11 @@ bool RunRlfnFreshnessSelfTest() {
         !recentCaptureNotStalled || !overdueCaptureDetected ||
         !missingCaptureTimestampIgnored || !futureCaptureTimestampIgnored ||
         !zeroWatchdogLimitIgnored ||
-        !adaptiveSizesCorrect) {
-        ars1::LogError("RLFN freshness, WGC watchdog/copy-bounds, or adaptive-sizing selftest failed.");
+        !adaptiveSizesCorrect || !adaptiveQualityStepsCorrect) {
+        ars1::LogError("RLFN freshness, WGC watchdog/copy-bounds, adaptive-sizing, or adaptive-quality selftest failed.");
         return false;
     }
-    ars1::LogInfo("RLFN freshness, WGC watchdog/copy-bounds, and adaptive-sizing selftests: PASS.");
+    ars1::LogInfo("RLFN freshness, WGC watchdog/copy-bounds, adaptive-sizing and adaptive-quality selftests: PASS.");
     return true;
 }
 
