@@ -1107,7 +1107,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(arg, "--target-fps") == 0 && i + 1 < argc) {
             char* endPtr = nullptr;
             const unsigned long value = std::strtoul(argv[++i], &endPtr, 10);
-            if (!endPtr || *endPtr != '\\0' || value < 20ul || value > 240ul) {
+            if (!endPtr || *endPtr != '\0' || value < 20ul || value > 240ul) {
                 ars1::LogError("Invalid --target-fps value (expected 20..240).");
                 return 1;
             }
@@ -1115,7 +1115,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(arg, "--min-scale") == 0 && i + 1 < argc) {
             char* endPtr = nullptr;
             const unsigned long value = std::strtoul(argv[++i], &endPtr, 10);
-            if (!endPtr || *endPtr != '\\0' || value < 300ul || value > 900ul) {
+            if (!endPtr || *endPtr != '\0' || value < 300ul || value > 900ul) {
                 ars1::LogError("Invalid --min-scale value (expected 300..900 permille).");
                 return 1;
             }
@@ -1527,12 +1527,14 @@ int main(int argc, char** argv) {
         } else {
             dynamicResolutionClientWidth = static_cast<uint32_t>(gameClient.right - gameClient.left);
             dynamicResolutionClientHeight = static_cast<uint32_t>(gameClient.bottom - gameClient.top);
+            // Round upward so common 2/3 and 7/12 window profiles map back
+            // to the exact even client dimensions they started with.
             const uint64_t scaleX =
                 (static_cast<uint64_t>(dynamicResolutionClientWidth) * 1000ull +
-                 dynamicResolutionOutputWidth / 2u) / dynamicResolutionOutputWidth;
+                 dynamicResolutionOutputWidth - 1u) / dynamicResolutionOutputWidth;
             const uint64_t scaleY =
                 (static_cast<uint64_t>(dynamicResolutionClientHeight) * 1000ull +
-                 dynamicResolutionOutputHeight / 2u) / dynamicResolutionOutputHeight;
+                 dynamicResolutionOutputHeight - 1u) / dynamicResolutionOutputHeight;
             const uint32_t initialScale = static_cast<uint32_t>(
                 std::min<uint64_t>(std::min(scaleX, scaleY), 1000ull));
 
