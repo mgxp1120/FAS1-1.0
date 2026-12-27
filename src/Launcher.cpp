@@ -56,6 +56,7 @@ HWND g_aspectCheck = nullptr;
 HWND g_vsyncCheck = nullptr;
 HWND g_startButton = nullptr;
 HWND g_stopButton = nullptr;
+HWND g_refreshButton = nullptr;
 std::vector<ars1::WindowInfo> g_windows;
 PROCESS_INFORMATION g_process{};
 HANDLE g_stopEvent = nullptr;
@@ -104,7 +105,7 @@ void UpdateButtons() {
     if (g_profileCombo) ::EnableWindow(g_profileCombo, !running);
     if (g_backendCombo) ::EnableWindow(g_backendCombo, !running);
     if (g_sharpnessSlider) ::EnableWindow(g_sharpnessSlider, !running);
-    if (g_refreshButton) {}
+    if (g_refreshButton) ::EnableWindow(g_refreshButton, !running);
 }
 
 uint32_t ScaleToEven(uint32_t value, uint32_t numerator, uint32_t denominator) {
@@ -467,7 +468,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             30, 116, 620, 220, hwnd,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_WINDOW)), nullptr, nullptr);
         ::SendMessageW(g_windowCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
-        AddButton(hwnd, ID_REFRESH, 520, 85, 130, 28, L"Atualizar lista");
+        g_refreshButton = AddButton(hwnd, ID_REFRESH, 520, 85, 130, 28, L"Atualizar lista");
 
         AddLabel(hwnd, 30, 166, 295, 24, L"2. Perfil de resolucao");
         g_profileCombo = ::CreateWindowW(L"COMBOBOX", L"",
@@ -525,7 +526,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_startButton = AddButton(hwnd, ID_START, 30, 473, 210, 38, L"Iniciar upscaling");
         g_stopButton = AddButton(hwnd, ID_STOP, 252, 473, 150, 38, L"Parar e restaurar");
         g_status = AddLabel(hwnd, 30, 523, 620, 34, L"Carregando janelas...");
-        g_hotkeyHint = AddLabel(hwnd, 30, 558, 620, 24,
+        AddLabel(hwnd, 30, 558, 620, 24,
             L"Atalho global: Ctrl + Alt + S  |  Para sair do upscaling e voltar aqui.");
         RefreshWindows();
         UpdateButtons();
