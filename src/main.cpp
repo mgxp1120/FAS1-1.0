@@ -293,12 +293,16 @@ bool RunRlfnFreshnessSelfTest() {
     const auto x2Half = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 500);
     const auto x4TwoThirds = ars1::ComputeRlfnInputDimensions(1920, 1080, 4, 667);
     const auto invalidScale = ars1::ComputeRlfnInputDimensions(1920, 1080, 0, 667);
+    const auto invalidModelScale = ars1::ComputeRlfnInputDimensions(1920, 1080, 3, 667);
+    const auto invalidRatio = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 1001);
     const bool adaptiveSizesCorrect =
         x2Full.width == 960u && x2Full.height == 540u &&
         x2TwoThirds.width == 640u && x2TwoThirds.height == 360u &&
         x2Half.width == 480u && x2Half.height == 270u &&
         x4TwoThirds.width == 320u && x4TwoThirds.height == 180u &&
-        invalidScale.width == 0u && invalidScale.height == 0u;
+        invalidScale.width == 0u && invalidScale.height == 0u &&
+        invalidModelScale.width == 0u && invalidModelScale.height == 0u &&
+        invalidRatio.width == 0u && invalidRatio.height == 0u;
 
     if (!freshFrameAccepted || !expiredFrameRejected ||
         !missingTimestampRejected || !futureTimestampRejected ||
