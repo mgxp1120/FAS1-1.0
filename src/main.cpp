@@ -1903,7 +1903,11 @@ int main(int argc, char** argv) {
             const double captureFps = static_cast<double>(captureFramesInWindow) / elapsedSec;
             const double aiFps = static_cast<double>(aiFramesInWindow) / elapsedSec;
 
-            if (dynamicResolution.IsEnabled()) {
+            if (dynamicResolution.IsEnabled() && !targetForeground) {
+                // Do not resize a background game while the user is working
+                // in another application; reset hysteresis samples instead.
+                (void)dynamicResolution.Observe(0.0, now);
+            } else if (dynamicResolution.IsEnabled()) {
                 RECT actualClient{};
                 if (!::GetClientRect(target.hwnd, &actualClient) ||
                     actualClient.right - actualClient.left !=
