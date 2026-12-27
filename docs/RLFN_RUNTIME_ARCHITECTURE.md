@@ -90,6 +90,40 @@ stale-output fallback handles delayed AI results; the capture watchdog addresses
 the separate case where the game continues rendering but WGC stops delivering
 new frames. These two problems must be measured independently.
 
+## Optimization pass 1: DirectML CPU scheduling
+
+The DirectML session keeps ONNX Runtime's CPU-side intra-op and inter-op
+thread counts at one. The neural network's heavy operators execute through
+DirectML on the selected GPU; a large ORT CPU worker pool can otherwise add
+thread scheduling and CPU contention alongside the game and capture threads.
+This is a conservative scheduling choice, not a guaranteed GPU speedup.
+The DirectML-required sequential execution mode and disabled memory pattern
+remain unchanged.
+
+This setting must be compared on target hardware using the same model,
+resolution, scene and driver. Record worker time, readback/preparation time,
+upload-call time, AI output age and game Present FPS before and after. Keep the
+change only if it improves frame-time consistency or reduces CPU contention
+without regressing inference throughput.
+
+## Next high-impact optimization: GPU-resident tensor path
+
+The largest known avoidable cost is still the CPU staging bridge:
+D3D11 downscale -> staging readback -> CPU BGRA-to-NCHW float conversion ->
+DirectML inference -> CPU NCHW-to-RGBA conversion -> D3D11 texture upload.
+The next architectural step is to preprocess into a shared D3D12 tensor
+resource, bind that resource directly to DirectML, and make the output
+presentable to D3D11 without a CPU round-trip. This requires explicit
+D3D11/D3D12 shared-resource ownership, queue/fence synchronization, resource
+state transitions, persistent allocations, and validation on physical AMD
+hardware. It must not be approximated by wrapping the WGC capture surface
+directly: its lifetime and shareability are not guaranteed.
+
+Do not remove the current staging fallback until the GPU-resident route passes
+pixel-parity, device-loss, resize, repeated-frame, and physical RX 560 tests.
+Report stage timings independently so the optimization target is demonstrated,
+not assumed.
+
 ## Runtime design decision
 
 Use ONNX Runtime with a DirectML execution provider for the first native
