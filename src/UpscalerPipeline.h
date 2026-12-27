@@ -26,12 +26,6 @@ RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t modelScale,
     uint32_t scalePermille) noexcept;
 
-// Steps model input quality down on slow inference to preserve responsiveness.
-// Returns one of 1000, 667 or 500 (100%, 2/3 or 1/2).
-uint32_t ComputeNextRlfnAdaptiveScale(
-    uint32_t currentScalePermille,
-    double workerMs) noexcept;
-
 // Extension point prepared for future upscaling backends (Stage 2: FSR 1 & Bilinear+RCAS;
 // future: AI upscaler backend) without changing CaptureSession, OutputWindow, or main loop.
 class IUpscalerBackend {
@@ -71,7 +65,7 @@ public:
     bool InitializeRlfn(
         const std::wstring& modelPath,
         RlfnExecutionProvider provider,
-        std::chrono::milliseconds maxSourceFrameAge = std::chrono::milliseconds(1000));
+        std::chrono::milliseconds maxSourceFrameAge = std::chrono::milliseconds(2500));
     double GetRlfnOutputAgeMs() const noexcept;
     // Call once for every new captured frame. AI output is only presented when
     // it was computed from the latest one, so an old image is never shown.
@@ -183,14 +177,12 @@ private:
     // Inference only starts after the image stays unchanged this long, so it
     // never competes with the game for the GPU while the picture is moving.
     static constexpr std::chrono::milliseconds kRlfnStillDelay{ 250 };
-    static constexpr double kRlfnSlowInferenceMs = 2000.0;
     bool IsSourceStill() const noexcept;
     uint64_t m_sourceSequence = 0;
     std::chrono::steady_clock::time_point m_sourceChangedAt{};
     uint64_t m_rlfnQueuedSource = UINT64_MAX;
     uint64_t m_rlfnInflightSource = 0;
     uint64_t m_rlfnOutputSource = 0;
-    uint32_t m_rlfnSlowResults = 0;
     winrt::com_ptr<ID3D11Texture2D> m_rlfnOutputTex;
     winrt::com_ptr<ID3D11ShaderResourceView> m_rlfnOutputSrv;
     uint32_t m_rlfnInputWidth = 0;
@@ -199,10 +191,8 @@ private:
     uint32_t m_rlfnOutputHeight = 0;
     bool m_hasRlfnOutput = false;
     std::chrono::steady_clock::time_point m_rlfnOutputTimestamp{};
-    std::chrono::milliseconds m_rlfnMaxSourceFrameAge{ 1000 };
+    std::chrono::milliseconds m_rlfnMaxSourceFrameAge{ 2500 };
     uint32_t m_rlfnConsecutiveFailures = 0;
-    // Model input size: 1000=full, 667=two-thirds, 500=half.
-    uint32_t m_rlfnAdaptiveInputScalePermille = 1000;
     bool m_rlfnDisabledForSession = false;
     std::vector<float> m_rlfnInput;
     std::vector<uint8_t> m_rlfnRgba;
