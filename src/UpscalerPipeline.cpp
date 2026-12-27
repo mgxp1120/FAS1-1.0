@@ -160,31 +160,6 @@ bool UpscalerPipeline::Initialize(ID3D11Device* device, ID3D11SamplerState* line
     return true;
 }
 
-uint32_t ComputeNextRlfnAdaptiveScale(
-    uint32_t currentScalePermille,
-    double workerMs) noexcept {
-    if (!std::isfinite(workerMs) || workerMs < 0.0) {
-        return currentScalePermille;
-    }
-
-    // A ~1200 ms inference is already too slow to refresh often. Reduce
-    // model input area in controlled steps instead of immediately disabling
-    // RLFN. This is a quality/performance trade-off, not a frame-generation
-    // mechanism and not a promise of real-time inference.
-    constexpr double kSlowInferenceThresholdMs = 1200.0;
-    if (workerMs < kSlowInferenceThresholdMs) {
-        return currentScalePermille;
-    }
-
-    if (currentScalePermille > 667u) {
-        return 667u;
-    }
-    if (currentScalePermille > 500u) {
-        return 500u;
-    }
-    return 500u;
-}
-
 RlfnInputDimensions ComputeRlfnInputDimensions(
     uint32_t targetWidth,
     uint32_t targetHeight,
@@ -557,6 +532,19 @@ bool UpscalerPipeline::RunRlfnInference(
         return false;
     }
 
+    // Sequence IDs only advance when WGC delivers a frame. Expire a cached
+    // AI result by its source timestamp as well, so a capture stall can never
+    // leave a frozen neural image on screen indefinitely.
+    if (m_hasRlfnOutput && !IsSourceFrameFresh(
+            m_rlfnOutputTimestamp,
+            std::chrono::steady_clock::now(),
+            m_rlfnMaxSourceFrameAge)) {
+        m_hasRlfnOutput = false;
+        m_rlfnOutputTimestamp = {};
+        m_rlfnOutputSource = UINT64_MAX;
+        LogInfo("RLFN cached output expired; using live FSR1 until a fresh AI result is ready.");
+    }
+
     uint32_t completedInputWidth = 0;
     uint32_t completedInputHeight = 0;
     std::chrono::steady_clock::time_point completedCapturedAt{};
@@ -583,34 +571,9 @@ bool UpscalerPipeline::RunRlfnInference(
         }
         m_rlfnConsecutiveFailures = 0;
 
-        // Adapt the model input before considering a hard fallback. The x2
-        // model can move from 960x540 to 640x360 and then 480x270 for a 1080p
-        // target; x4 follows the same relative steps. Re-queue the same stable
-        // source at the new size so the adaptation does not wait for another
-        // capture event.
-        const uint32_t nextAdaptiveScale = ComputeNextRlfnAdaptiveScale(
-            m_rlfnAdaptiveInputScalePermille, workerMs);
-        if (nextAdaptiveScale != m_rlfnAdaptiveInputScalePermille) {
-            const uint32_t previousScale = m_rlfnAdaptiveInputScalePermille;
-            m_rlfnAdaptiveInputScalePermille = nextAdaptiveScale;
-            m_rlfnSlowResults = 0;
-            m_rlfnQueuedSource = UINT64_MAX;
-            LogInfo("RLFN adaptive input quality reduced from " +
-                std::to_string((previousScale + 5u) / 10u) + "% to " +
-                std::to_string((nextAdaptiveScale + 5u) / 10u) +
-                "% after " + std::to_string(workerMs) +
-                " ms worker time. Output quality may decrease while inference gets lighter.");
-        } else {
-            // Only disable after the minimum input size has already been
-            // reached and the worker remains exceptionally slow.
-            m_rlfnSlowResults = workerMs > kRlfnSlowInferenceMs
-                ? m_rlfnSlowResults + 1u : 0u;
-            if (m_rlfnSlowResults >= 3u) {
-                m_rlfnDisabledForSession = true;
-                LogInfo("RLFN disabled for this session: inference remains too slow at minimum input size. Using FSR1.");
-                return false;
-            }
-        }
+        // Preserve the selected model-input quality. If the GPU cannot keep
+        // up, AI refreshes become less frequent; the live source still flows
+        // through FSR1 between AI results. Never silently reduce detail.
         // The picture changed while the model was running: drop the result
         // without paying for the upload.
         if (m_rlfnInflightSource != m_sourceSequence) {
@@ -715,9 +678,8 @@ bool UpscalerPipeline::RunRlfnInference(
     }
 
     const uint32_t modelScale = m_rlfnRuntime.GetScale();
-    const uint64_t effectiveProfileScale =
-        (static_cast<uint64_t>(std::clamp(profileScalePermille, 500u, 1500u)) *
-         m_rlfnAdaptiveInputScalePermille + 500u) / 1000u;
+    const uint32_t effectiveProfileScale =
+        std::clamp(profileScalePermille, 500u, 1500u);
     const RlfnInputDimensions aiDimensions = ComputeRlfnInputDimensions(
         targetWidth, targetHeight, modelScale,
         static_cast<uint32_t>(std::min<uint64_t>(effectiveProfileScale, 1500u)));
@@ -876,21 +838,9 @@ bool UpscalerPipeline::RunRlfnInference(
         }
 
         if (newestReady) {
-            const std::size_t planeSize = static_cast<std::size_t>(aiWidth) * aiHeight;
-            try {
-                if (m_rlfnInput.size() != planeSize * 3u) {
-                    m_rlfnInput.resize(planeSize * 3u);
-                }
-            } catch (const std::bad_alloc&) {
-                error = "Not enough system memory to prepare the RLFN input tensor.";
-                for (auto& slot : m_rlfnReadbackSlots) {
-                    if (slot.pending && slot.sequence <= newestReady->sequence) {
-                        slot.pending = false;
-                        slot.capturedAt = {};
-                    }
-                }
-                return m_hasRlfnOutput;
-            }
+            const uint64_t consumedSequence = newestReady->sequence;
+            const auto capturedAt = newestReady->capturedAt;
+            const uint64_t consumedSource = newestReady->sourceSequence;
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
             const HRESULT mapHr = context->Map(
@@ -898,7 +848,7 @@ bool UpscalerPipeline::RunRlfnInference(
             if (FAILED(mapHr) || !mapped.pData) {
                 error = "Could not map completed RLFN readback texture: " + FormatHResult(mapHr);
                 for (auto& slot : m_rlfnReadbackSlots) {
-                    if (slot.pending && slot.sequence <= newestReady->sequence) {
+                    if (slot.pending && slot.sequence <= consumedSequence) {
                         slot.pending = false;
                         slot.capturedAt = {};
                     }
@@ -906,21 +856,22 @@ bool UpscalerPipeline::RunRlfnInference(
                 return m_hasRlfnOutput;
             }
 
-            const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
-            for (uint32_t y = 0; y < aiHeight; ++y) {
-                const auto* row = pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
-                for (uint32_t x = 0; x < aiWidth; ++x) {
-                    const std::size_t pixelIndex = static_cast<std::size_t>(y) * aiWidth + x;
-                    const std::size_t offset = static_cast<std::size_t>(x) * 4u;
-                    m_rlfnInput[pixelIndex] = static_cast<float>(row[offset]);
-                    m_rlfnInput[planeSize + pixelIndex] = static_cast<float>(row[offset + 1u]);
-                    m_rlfnInput[planeSize * 2u + pixelIndex] = static_cast<float>(row[offset + 2u]);
-                }
-            }
+            std::string conversionError;
+            const bool converted = ConvertRlfnRgba8ToNchwFloat(
+                static_cast<const uint8_t*>(mapped.pData),
+                aiWidth, aiHeight, mapped.RowPitch,
+                m_rlfnInput, conversionError);
             context->Unmap(newestReady->stagingTexture.get(), 0);
-            const uint64_t consumedSequence = newestReady->sequence;
-            const auto capturedAt = newestReady->capturedAt;
-            const uint64_t consumedSource = newestReady->sourceSequence;
+            if (!converted) {
+                error = conversionError;
+                for (auto& slot : m_rlfnReadbackSlots) {
+                    if (slot.pending && slot.sequence <= consumedSequence) {
+                        slot.pending = false;
+                        slot.capturedAt = {};
+                    }
+                }
+                return m_hasRlfnOutput;
+            }
             for (auto& slot : m_rlfnReadbackSlots) {
                 if (slot.pending && slot.sequence <= consumedSequence) {
                     slot.pending = false;
