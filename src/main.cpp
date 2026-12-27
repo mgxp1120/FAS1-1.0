@@ -330,7 +330,8 @@ bool RunRlfnFreshnessSelfTest() {
         ars1::ComputeNextRlfnAdaptiveScale(1000u, 1500.0) == 667u &&
         ars1::ComputeNextRlfnAdaptiveScale(667u, 1500.0) == 500u &&
         ars1::ComputeNextRlfnAdaptiveScale(500u, 2100.0) == 500u &&
-        ars1::ComputeNextRlfnAdaptiveScale(1000u, 899.0) == 1000u &&
+        ars1::ComputeNextRlfnAdaptiveScale(1000u, 1199.0) == 1000u &&
+        ars1::ComputeNextRlfnAdaptiveScale(1000u, 1200.0) == 667u &&
         ars1::ComputeNextRlfnAdaptiveScale(667u, 0.0) == 667u;
 
     if (!freshFrameAccepted || !expiredFrameRejected ||
