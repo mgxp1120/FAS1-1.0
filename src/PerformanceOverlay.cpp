@@ -305,13 +305,14 @@ std::vector<std::wstring> PerformanceOverlay::BuildLines() const {
     wchar_t text[192]{};
 
     if (m_stats.outputFps > 0.0) {
-        std::swprintf(text, std::size(text), L"Saida: %.1f FPS    Captura WGC: %.1f FPS",
+        std::swprintf(text, std::size(text), L"Apresentados FAS1: %.1f FPS    Captura WGC: %.1f FPS",
                       m_stats.outputFps, m_stats.captureFps);
     } else {
-        std::swprintf(text, std::size(text), L"Saida: -- FPS    Captura WGC: %.1f FPS",
+        std::swprintf(text, std::size(text), L"Apresentados FAS1: -- FPS    Captura WGC: %.1f FPS",
                       m_stats.captureFps);
     }
     lines.emplace_back(text);
+    lines.emplace_back(L"FPS interno do jogo: nao medido pelo FAS1");
 
     if (m_stats.frameTimeMs > 0.0) {
         std::swprintf(text, std::size(text),
@@ -353,7 +354,7 @@ std::vector<std::wstring> PerformanceOverlay::BuildLines() const {
         }
         lines.emplace_back(text);
 
-        std::swprintf(text, std::size(text), L"Frames descartados da fila WGC: %llu",
+        std::swprintf(text, std::size(text), L"Capturas coalescidas pelo FAS1: %llu",
                       static_cast<unsigned long long>(m_stats.captureQueueDrops));
         lines.emplace_back(text);
 
