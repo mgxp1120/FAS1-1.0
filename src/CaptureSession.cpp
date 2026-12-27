@@ -311,6 +311,35 @@ ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
         return nullptr;
     }
 
+    // Most borderless games already provide a client-sized WGC surface. When
+    // the entire frame is needed and the driver marks it shader-readable, keep
+    // an SRV to the capture texture itself instead of issuing a GPU copy.
+    if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0u &&
+        left == 0u && top == 0u && w == contentWidth && h == contentHeight) {
+        if (m_cachedSourcePtr == captureTex && m_cachedDirectSrv) {
+            return m_cachedDirectSrv.get();
+        }
+
+        winrt::com_ptr<ID3D11ShaderResourceView> directSrv;
+        const HRESULT directHr = m_d3dDevice->CreateShaderResourceView(
+            captureTex, nullptr, directSrv.put());
+        if (SUCCEEDED(directHr) && directSrv) {
+            m_cachedSourcePtr = captureTex;
+            m_cachedDirectSrv = std::move(directSrv);
+            static bool loggedDirectCapture = false;
+            if (!loggedDirectCapture) {
+                LogInfo("CaptureSession is using the direct WGC shader-resource path (no per-frame capture copy).");
+                loggedDirectCapture = true;
+            }
+            return m_cachedDirectSrv.get();
+        }
+    }
+
+    // The capture texture is not directly shader-readable or needs cropping.
+    // Keep only one SRV cache entry and use the existing exact-size copy path.
+    m_cachedSourcePtr = nullptr;
+    m_cachedDirectSrv = nullptr;
+
     // Fallback GPU-only copy path (no CPU readback, no per-frame allocation).
     if (!m_fallbackCopyTex || !m_fallbackCopySrv ||
         m_fallbackWidth != w || m_fallbackHeight != h || m_fallbackFormat != desc.Format) {
