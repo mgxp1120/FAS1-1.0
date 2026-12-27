@@ -423,6 +423,31 @@ shared-texture interoperability on the RX 560.
 7. Do not advertise 60 FPS or comparable performance to dedicated upscalers
    until the target GPU demonstrates it in end-to-end testing.
 
+### Capture-frame identity and freshness synchronization
+
+The WGC acquisition path now stamps every `CapturedFrame` with a
+`steady_clock` timestamp immediately after `TryGetNextFrame()` succeeds.
+The main loop passes that timestamp to `UpscalerPipeline::NotifyNewSourceFrame`.
+The pipeline keeps the timestamp attached to the current source sequence and
+copies it into the asynchronous RLFN readback slot. It is not refreshed when
+the render loop later schedules inference.
+
+RLFN checks the original capture age both before submitting work and after the
+worker finishes. It also compares the inference's source sequence with the
+latest captured sequence before uploading or presenting the result. A result
+from an earlier game frame is discarded, with the old and current sequence
+numbers logged. This prevents a slow AI result from replacing a newer game
+frame and makes the freshness limit measure capture-to-output age rather than
+inference-scheduling-to-output age.
+
+This is a synchronization/correctness improvement, not the GPU-resident
+conversion itself. The live pipeline still uses D3D11 staging readback,
+CPU RGBA-to-NCHW conversion, and a CPU output upload. The existing
+`RunD3D12Resources` DirectML binding and D3D11/D3D12 shared-fence selftest
+remain groundwork; the full shared-texture → GPU tensor conversion → DML →
+shared output texture route is not enabled until its resource-state, lifetime,
+resize, device-loss, pixel-parity, and physical AMD-GPU tests are complete.
+
 ## Runtime provider constraints
 
 The current FAS1 renderer is D3D11, while ONNX Runtime's DirectML provider is D3D12-backed. The DML1 interface accepts a DirectML device and D3D12 command queue created from the same parent D3D12 device. A D3D11 texture can be shared to that device through a DXGI shared handle, but it must be created with the required sharing flags and coordinated with a shared fence. The model's NCHW float tensor still needs a GPU preprocessing/postprocessing layout conversion; merely opening the D3D11 texture as an ID3D12Resource does not make it a ready-to-use tensor.
