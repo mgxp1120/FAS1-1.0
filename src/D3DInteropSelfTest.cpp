@@ -83,9 +83,8 @@ bool RunD3DInteropSelfTest() {
     textureDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     textureDesc.SampleDesc.Count = 1;
     textureDesc.Usage = D3D11_USAGE_DEFAULT;
-    // The resource crossing the API boundary is read-only from D3D12.
-    // Keep it to an SRV binding; render into a separate D3D11-only texture
-    // and copy into this NT-shared texture before signaling the fence.
+    // D3D11 produces the shared texture, then D3D12 compute writes it as
+    // a UAV after the producer fence. D3D11 consumes it after the completion fence.
     textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
