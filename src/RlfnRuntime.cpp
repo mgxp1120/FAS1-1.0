@@ -274,8 +274,8 @@ bool RlfnRuntime::Initialize(
             }
             m_dmlApi = dmlApi;
             // Build the D3D12 device from the exact adapter used by FAS1's
-            // D3D11 renderer. The DML1 provider then shares this device/queue,
-            // which is required for a future zero-copy texture/tensor bridge.
+            // D3D11 renderer. The DML1 provider and the live GPU-resident
+            // texture/tensor bridge share this device and compute queue.
             winrt::com_ptr<IDXGIDevice> dxgiDevice;
             HRESULT hr = d3d11Device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()));
             if (FAILED(hr)) {
