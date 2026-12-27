@@ -952,7 +952,7 @@ bool RlfnRuntime::ConfigureGpuInterop(
         outputDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
         outputDesc.SampleDesc.Count != 1 ||
         (outputDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) == 0) {
-        error = "GPU interop textures must use NT handles and keyed-mutex shared-resource flags, with exact RGBA8 model dimensions.";
+        error = "GPU interop textures must use NT handles and exact RGBA8 model dimensions.";
         return false;
     }
 
