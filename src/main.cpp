@@ -300,13 +300,15 @@ bool RunRlfnFreshnessSelfTest() {
 
     constexpr int64_t kSecondNs = 1'000'000'000ll;
     const bool recentCaptureNotStalled =
-        !ars1::IsCaptureFrameStalled(kSecondNs, 10 * kSecondNs - 1, 10 * kSecondNs);
+        !ars1::IsCaptureFrameStalled(kSecondNs, 11 * kSecondNs - 1, 10 * kSecondNs);
     const bool overdueCaptureDetected =
         ars1::IsCaptureFrameStalled(kSecondNs, 11 * kSecondNs, 10 * kSecondNs);
     const bool missingCaptureTimestampIgnored =
         !ars1::IsCaptureFrameStalled(0, 11 * kSecondNs, 10 * kSecondNs);
     const bool futureCaptureTimestampIgnored =
         !ars1::IsCaptureFrameStalled(12 * kSecondNs, 11 * kSecondNs, 10 * kSecondNs);
+    const bool zeroWatchdogLimitIgnored =
+        !ars1::IsCaptureFrameStalled(kSecondNs, 11 * kSecondNs, 0);
 
     const auto x2Full = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 1000);
     const auto x2TwoThirds = ars1::ComputeRlfnInputDimensions(1920, 1080, 2, 667);
@@ -330,6 +332,7 @@ bool RunRlfnFreshnessSelfTest() {
         !clippedCaptureRegionRejected || !invalidCaptureRegionRejected ||
         !recentCaptureNotStalled || !overdueCaptureDetected ||
         !missingCaptureTimestampIgnored || !futureCaptureTimestampIgnored ||
+        !zeroWatchdogLimitIgnored ||
         !adaptiveSizesCorrect) {
         ars1::LogError("RLFN freshness, WGC watchdog/copy-bounds, or adaptive-sizing selftest failed.");
         return false;
