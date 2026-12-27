@@ -86,8 +86,7 @@ bool RunD3DInteropSelfTest() {
     // D3D11 produces the shared texture, then D3D12 compute writes it as
     // a UAV after the producer fence. D3D11 consumes it after the completion fence.
     textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
-        D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    textureDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
     winrt::com_ptr<ID3D11Texture2D> texture11;
     hr = device11->CreateTexture2D(&textureDesc, nullptr, texture11.put());
