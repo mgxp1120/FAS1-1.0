@@ -19,8 +19,11 @@ CaptureSession::~CaptureSession() {
 }
 
 void CaptureSession::ResetTextureCache() {
-    m_cachedSourcePtr = nullptr;
-    m_cachedDirectSrv = nullptr;
+    m_cachedSourcePtrs.fill(nullptr);
+    for (auto& directSrv : m_cachedDirectSrvs) {
+        directSrv = nullptr;
+    }
+    m_nextDirectSrvSlot = 0;
     m_fallbackCopySrv = nullptr;
     m_fallbackCopyTex = nullptr;
     m_fallbackWidth = 0;
@@ -316,29 +319,36 @@ ID3D11ShaderResourceView* CaptureSession::GetOrCreateSrvForTexture(
     // an SRV to the capture texture itself instead of issuing a GPU copy.
     if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0u &&
         left == 0u && top == 0u && w == contentWidth && h == contentHeight) {
-        if (m_cachedSourcePtr == captureTex && m_cachedDirectSrv) {
-            return m_cachedDirectSrv.get();
+        for (std::size_t i = 0; i < m_cachedSourcePtrs.size(); ++i) {
+            if (m_cachedSourcePtrs[i] == captureTex && m_cachedDirectSrvs[i]) {
+                return m_cachedDirectSrvs[i].get();
+            }
         }
 
         winrt::com_ptr<ID3D11ShaderResourceView> directSrv;
         const HRESULT directHr = m_d3dDevice->CreateShaderResourceView(
             captureTex, nullptr, directSrv.put());
         if (SUCCEEDED(directHr) && directSrv) {
-            m_cachedSourcePtr = captureTex;
-            m_cachedDirectSrv = std::move(directSrv);
+            const std::size_t slot =
+                m_nextDirectSrvSlot++ % m_cachedDirectSrvs.size();
+            m_cachedSourcePtrs[slot] = captureTex;
+            m_cachedDirectSrvs[slot] = std::move(directSrv);
             static bool loggedDirectCapture = false;
             if (!loggedDirectCapture) {
-                LogInfo("CaptureSession is using the direct WGC shader-resource path (no per-frame capture copy).");
+                LogInfo("CaptureSession is using cached direct WGC shader resources (no per-frame capture copy).");
                 loggedDirectCapture = true;
             }
-            return m_cachedDirectSrv.get();
+            return m_cachedDirectSrvs[slot].get();
         }
     }
 
     // The capture texture is not directly shader-readable or needs cropping.
-    // Keep only one SRV cache entry and use the existing exact-size copy path.
-    m_cachedSourcePtr = nullptr;
-    m_cachedDirectSrv = nullptr;
+    // Release direct views before using the existing exact-size copy path.
+    m_cachedSourcePtrs.fill(nullptr);
+    for (auto& directSrv : m_cachedDirectSrvs) {
+        directSrv = nullptr;
+    }
+    m_nextDirectSrvSlot = 0;
 
     // Fallback GPU-only copy path (no CPU readback, no per-frame allocation).
     if (!m_fallbackCopyTex || !m_fallbackCopySrv ||
