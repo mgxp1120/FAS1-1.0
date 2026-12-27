@@ -219,19 +219,27 @@ The current render integration is a correctness-first CPU staging bridge:
    full-frame per-pixel conversion on the render thread.
 5. The output is fitted to the viewport if needed, optionally sharpened by
    RCAS, and presented.
-6. The last valid AI output remains visible while the next inference runs.
-   If no new AI result arrives for 1000 ms, the pipeline switches to live FSR1
-   so a stalled worker cannot freeze the game indefinitely. FSR1 is also used
-   before the first valid AI result and whenever model initialization or frame
-   processing fails. A fresh valid AI result automatically re-enables RLFN.
+6. The last valid AI output remains cached while its source sequence remains the
+   latest captured game frame. A newly captured frame invalidates the older AI
+   sequence immediately, so the renderer uses the new live source through FSR1
+   while RLFN works on a stable image. Completed inference is accepted only if
+   its source timestamp is within the configured 2500 ms freshness window.
+   This allows the measured ~1.5 s RX 560 x2 run to complete without silently
+   lowering model-input quality. FSR1 remains active before the first AI result
+   and whenever model initialization or frame processing fails.
 
 The path still reads the reduced frame back to CPU and uploads the inference
-result back to D3D11. It is not GPU-resident or zero-copy. The model output
-conversion now runs on the inference worker; the render thread no longer
-walks every output pixel to convert the NCHW tensor to RGBA8. The D3D11 upload
-itself remains on the render thread and is still a measured optimization target. The model input has a
-1-megapixel guard, and inference throughput determines how often a new AI frame
-can be presented. The launcher now exposes RLFN as **experimental**, after a
+result back to D3D11. It is not GPU-resident or zero-copy. Both CPU image-layout
+conversions now have SSE2 paths that process four pixels per iteration, with
+scalar tails for arbitrary widths and non-SSE2 builds. Input conversion
+respects the staging row pitch; output conversion preserves the existing
+clamping, round-to-nearest (+0.5), opaque alpha, and non-finite rejection.
+Selftests compare SIMD output byte-for-byte against the scalar reference,
+including padded rows and edge values. This reduces CPU packing/unpacking
+overhead without changing model tensors or pixels. The D3D11 texture upload
+itself remains on the render thread and is still a measured optimization
+target. The model input has a 1-megapixel guard, and inference throughput
+determines how often a new AI frame can be presented. The launcher now exposes RLFN as **experimental**, after a
 warning/confirmation prompt; this does not mean performance or physical-GPU
 compatibility has been established.
 
@@ -242,6 +250,25 @@ DML1 API. The DML external-resource test wraps caller-owned D3D12 input/output
 buffers with `CreateGPUAllocationFromD3DResource` and binds them as DML OrtValues.
 This separate diagnostic path currently uses CPU upload/readback; it is not
 the game renderer's resource path.
+
+
+### Quality-locked CPU conversion optimization
+
+The automatic inference-time quality reduction (100% → 66.7% → 50% model
+input) has been removed. FAS1 now honors the selected RLFN input-quality
+profile rather than silently reducing input detail when inference is slow.
+On hardware that cannot execute the model in real time, AI updates remain
+infrequent; new game frames continue through the live FSR1 path. This is an
+explicit quality-versus-refresh-rate choice, not a claim that RLFN is
+real-time on the RX 560.
+
+The default source-frame freshness limit is 2500 ms instead of 1000 ms. The
+first RX 560 log measured about 1500 ms for RLFN-S x2 at 960x540; the previous
+one-second threshold would reject that completed result even when the scene
+had remained unchanged. A result is still dropped immediately when its source
+sequence no longer matches the latest captured frame. Static scenes may keep
+their matching cached AI output, because age alone does not mean that a
+paused/menu image is stale. WGC capture recovery remains a separate watchdog.
 
 ### Render-thread hitch reduction and frame-cadence telemetry
 
