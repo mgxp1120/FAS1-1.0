@@ -423,6 +423,24 @@ shared-texture interoperability on the RX 560.
 7. Do not advertise 60 FPS or comparable performance to dedicated upscalers
    until the target GPU demonstrates it in end-to-end testing.
 
+### GPU-resident interop validation milestone
+
+The D3D11/D3D12 interop selftest now compiles and dispatches a real D3D12
+compute shader against a D3D11-created NT-shared RGBA8 texture with UAV
+capability. It verifies the D3D11-to-D3D12 producer fence, the D3D12 compute
+write, the D3D12-to-D3D11 completion fence, and the resulting pixel values
+read back by D3D11. This validates the cross-API compute/write ownership
+handoff needed by the future live bridge; it does not claim that the RLFN
+worker already uses shared GPU tensors.
+
+The next live-path stages are: (1) D3D11 downscale into a shared texture,
+(2) D3D12 compute conversion from RGBA texture to planar NCHW float buffer,
+(3) DirectML external-resource inference on that buffer,
+(4) D3D12 compute conversion from NCHW output to shared RGBA texture, and
+(5) D3D11 presentation after a completion-fence wait. The CPU readback route
+remains the production fallback until the full chain passes pixel parity,
+resize/device-loss, lifetime, and AMD hardware tests.
+
 ### Capture-frame identity and freshness synchronization
 
 The WGC acquisition path now stamps every `CapturedFrame` with a
