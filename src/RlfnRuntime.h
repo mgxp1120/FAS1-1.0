@@ -20,6 +20,14 @@
 
 namespace ars1 {
 
+// Quality-preserving CPU image conversions shared by the RLFN pipeline and selftests.
+bool ConvertRlfnRgba8ToNchwFloat(
+    const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t rowPitch,
+    std::vector<float>& output, std::string& error);
+bool ConvertRlfnNchwToRgba8(
+    const std::vector<float>& input, std::size_t pixelCount,
+    std::vector<uint8_t>& output, std::string& error);
+
 enum class RlfnExecutionProvider {
     Cpu,
     DirectML,
