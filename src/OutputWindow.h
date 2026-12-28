@@ -32,6 +32,8 @@ public:
     // Coordinate helpers for cursor alignment between game coordinates and output monitor coordinates.
     static POINT MapCapturePointToOutput(POINT capturePt, uint32_t srcWidth, uint32_t srcHeight, const ViewportRect& dst);
     static POINT MapOutputPointToCapture(POINT outputPt, uint32_t srcWidth, uint32_t srcHeight, const ViewportRect& dst);
+    // Returns false for letterbox bars/outside points instead of clamping clicks to an image edge.
+    static bool TryMapOutputPointToCapture(POINT outputPt, uint32_t srcWidth, uint32_t srcHeight, const ViewportRect& dst, POINT& capturePt);
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

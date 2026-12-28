@@ -183,10 +183,17 @@ POINT OutputWindow::MapCapturePointToOutput(
     if (srcWidth == 0 || srcHeight == 0 || dst.width <= 0 || dst.height <= 0) {
         return out;
     }
-    const double u = static_cast<double>(capturePt.x) / static_cast<double>(srcWidth);
-    const double v = static_cast<double>(capturePt.y) / static_cast<double>(srcHeight);
-    out.x = dst.x + static_cast<LONG>(std::lround(u * static_cast<double>(dst.width)));
-    out.y = dst.y + static_cast<LONG>(std::lround(v * static_cast<double>(dst.height)));
+
+    // Map pixel centers/endpoints, not the exclusive width/height boundary.
+    const double srcMaxX = static_cast<double>(srcWidth - 1u);
+    const double srcMaxY = static_cast<double>(srcHeight - 1u);
+    const double dstMaxX = static_cast<double>(std::max(dst.width - 1, 0));
+    const double dstMaxY = static_cast<double>(std::max(dst.height - 1, 0));
+    const double x = std::clamp(static_cast<double>(capturePt.x), 0.0, srcMaxX);
+    const double y = std::clamp(static_cast<double>(capturePt.y), 0.0, srcMaxY);
+
+    out.x = dst.x + static_cast<LONG>(std::lround(srcMaxX > 0.0 ? (x / srcMaxX) * dstMaxX : 0.0));
+    out.y = dst.y + static_cast<LONG>(std::lround(srcMaxY > 0.0 ? (y / srcMaxY) * dstMaxY : 0.0));
     return out;
 }
 
@@ -196,18 +203,39 @@ POINT OutputWindow::MapOutputPointToCapture(
     uint32_t srcHeight,
     const ViewportRect& dst) {
     POINT out{ 0, 0 };
-    if (srcWidth == 0 || srcHeight == 0 || dst.width <= 0 || dst.height <= 0) {
-        return out;
-    }
-    const double u = std::clamp(
-        static_cast<double>(outputPt.x - dst.x) / static_cast<double>(dst.width),
-        0.0, 1.0);
-    const double v = std::clamp(
-        static_cast<double>(outputPt.y - dst.y) / static_cast<double>(dst.height),
-        0.0, 1.0);
-    out.x = static_cast<LONG>(std::lround(u * static_cast<double>(srcWidth)));
-    out.y = static_cast<LONG>(std::lround(v * static_cast<double>(srcHeight)));
+    (void)TryMapOutputPointToCapture(outputPt, srcWidth, srcHeight, dst, out);
     return out;
+}
+
+bool OutputWindow::TryMapOutputPointToCapture(
+    POINT outputPt,
+    uint32_t srcWidth,
+    uint32_t srcHeight,
+    const ViewportRect& dst,
+    POINT& capturePt) {
+    capturePt = {};
+    if (srcWidth == 0 || srcHeight == 0 || dst.width <= 0 || dst.height <= 0) {
+        return false;
+    }
+
+    const int relX = outputPt.x - dst.x;
+    const int relY = outputPt.y - dst.y;
+    // The destination rectangle is half-open: [x, x + width), [y, y + height).
+    // Reject letterbox/pillarbox areas so callers never redirect a click to an edge pixel.
+    if (relX < 0 || relY < 0 || relX >= dst.width || relY >= dst.height) {
+        return false;
+    }
+
+    const double dstMaxX = static_cast<double>(std::max(dst.width - 1, 0));
+    const double dstMaxY = static_cast<double>(std::max(dst.height - 1, 0));
+    const double srcMaxX = static_cast<double>(srcWidth - 1u);
+    const double srcMaxY = static_cast<double>(srcHeight - 1u);
+
+    capturePt.x = static_cast<LONG>(std::lround(
+        dstMaxX > 0.0 ? (static_cast<double>(relX) / dstMaxX) * srcMaxX : 0.0));
+    capturePt.y = static_cast<LONG>(std::lround(
+        dstMaxY > 0.0 ? (static_cast<double>(relY) / dstMaxY) * srcMaxY : 0.0));
+    return true;
 }
 
 } // namespace ars1
